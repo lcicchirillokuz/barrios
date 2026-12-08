@@ -1,0 +1,50 @@
+# BARRIOS · Bienes raíces argentinos (v0.2)
+
+Juego online en 3D low-poly: cada jugador es dueño de una inmobiliaria y **toda Argentina está en venta**, dividida en unas **9.000 parcelas cuadradas** (contorno real del país, con Malvinas).
+Hecho solo con **JavaScript, HTML, CSS y Three.js** (el servidor también es JavaScript, con Node.js).
+
+## Cómo correrlo (Windows)
+1. Instalá Node.js LTS desde https://nodejs.org
+2. Descomprimí el zip, abrí la carpeta `barrios`, escribí `cmd` en la barra de direcciones y Enter.
+3. En la consola:
+   ```
+   npm install
+   npm start
+   ```
+4. Abrí http://localhost:3000
+
+La partida se guarda sola en `data/partida.json` cada 15 segundos y al cerrar con Ctrl+C. Para empezar de cero, borrá la carpeta `data`.
+
+### Jugar con amigos
+- **Mismo wifi:** con `npm start` corriendo, escribí `ipconfig` en otra consola, copiá la "Dirección IPv4" y tus amigos abren `http://ESA-IP:3000`. Si Windows pregunta por el firewall, permití Node.
+- **Por internet:** subí la carpeta a GitHub y creá un "Web Service" gratis en https://render.com (build `npm install`, start `npm start`). Todos entran al link que te da Render.
+
+## Cómo se juega
+- Ganás **$1 por segundo** mientras estás conectado. Arrancás con $300. Todas las parcelas empiezan vacías.
+- Cada parcela es **rural**, **urbana** o **céntrica** según qué tan cerca está del centro de una ciudad. Las ciudades grandes ocupan más casillas (Buenos Aires ~100, Formosa ~10).
+- Comprás la parcela y después construís. Las construcciones rinden por segundo, aunque estés desconectado.
+
+| Construcción | Dónde | Cualidad |
+|---|---|---|
+| 🌾 Campo | Rural | +12% por cada campo tuyo pegado (máx. +48%). Sensible a sequías y cosechas récord. |
+| 🍇 Viñedo | Rural en Cuyo, NOA o Patagonia | Añejamiento: rinde +3% por minuto, hasta ×3. |
+| 🏠 Casa | Urbana o céntrica | Estable: no depende del mercado. |
+| 🍺 Bar | Urbana o céntrica | +15% por cada casa, edificio, oficina u hotel vecino. |
+| 🏭 Fábrica | Rural o urbana | Rinde mucho, pero baja 15% la renta de construcciones ajenas pegadas. |
+| 🏢 Edificio | Solo céntrica | Valoriza la ciudad el doble al construirlo. |
+| 🏙️ Oficinas | Solo céntrica | Renta × índice² de la ciudad: gana mucho en auge, sufre en crisis. |
+| 🏨 Hotel | Ciudades turísticas | ×3 en temporada alta, ×0,6 fuera de temporada. |
+
+- **Mejoras:** hasta ★★★, +40% de renta cada una.
+- **Temporadas:** cada 3 minutos cambia verano ↔ invierno (la costa y el sur en verano; la nieve y el norte en invierno).
+- **Mercado por ciudad:** cada ciudad tiene un índice. Comprar, construir y comprar cuotas lo sube; vender lo baja. Las noticias lo sacuden. En la barra de abajo comprás y vendés **cuotas** de cada ciudad para especular.
+- **Ofertas entre jugadores:** ofrecé tus parcelas u ofertá por las de otros.
+- Ranking por patrimonio: efectivo + parcelas + cuotas.
+
+**Controles:** arrastrar = mover · clic derecho = girar · rueda = zoom · WASD/flechas · clic en el minimapa para viajar · Esc para cerrar el panel.
+
+## Archivos
+- `server.js` – servidor web + WebSocket + guardado
+- `game.js` – reglas, economía, construcciones y mercado (el balance está arriba de todo)
+- `map.js` + `argentina.json` – genera la grilla de Argentina y las ciudades (con `LAT_STEP` cambiás el tamaño de parcela)
+- `public/js/world.js` – mundo 3D · `public/js/main.js` – conexión e interfaz

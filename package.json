@@ -1,0 +1,16 @@
+{
+  "name": "barrios",
+  "version": "0.1.0",
+  "description": "BARRIOS: juego online de bienes raíces en Buenos Aires (Three.js + WebSocket)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "three": "^0.160.0",
+    "ws": "^8.18.0"
+  }
+}
