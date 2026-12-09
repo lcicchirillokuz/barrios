@@ -36,6 +36,13 @@ const B = (w, h, d) => new THREE.BoxGeometry(w, h, d);
 const C = (rt, rb, h, s = 10) => new THREE.CylinderGeometry(rt, rb, h, s);
 const K = (r, h, s = 4) => new THREE.ConeGeometry(r, h, s);
 
+function cellRandom(c, r) {
+  let value = (Math.imul(c, 374761393) + Math.imul(r, 668265263)) | 0;
+  value = Math.imul(value ^ (value >>> 13), 1274126177);
+  value ^= value >>> 16;
+  return (value >>> 0) / 4294967296;
+}
+
 function gable(w, h, d, color, x = 0, y = 0, z = 0, ry = 0) {
   const hw = w / 2, hd = d / 2;
   const g = new THREE.BufferGeometry();
@@ -196,6 +203,14 @@ const MODELS = {
     acc.push(part(B(0.36, 0.15, 0.02), '#fff', 0, h + 0.12, -0.025));
     return { body, acc };
   },
+  hotel_especial(lvl = 0) { return this.hotel(lvl); },
+  ferrocarril() {
+    const body = [part(B(0.82, 0.04, 0.82), '#8b7355', 0, 0.025, 0)];
+    for (let k = 0; k < 6; k++) body.push(part(B(0.72, 0.045, 0.06), '#6f523b', 0, 0.07, -0.34 + k * 0.136));
+    body.push(part(B(0.055, 0.07, 0.84), '#66717d', -0.19, 0.12, 0), part(B(0.055, 0.07, 0.84), '#66717d', 0.19, 0.12, 0));
+    const acc = [part(B(0.025, 0.24, 0.025), '#5f4636', 0.31, 0.14, 0.26), part(B(0.16, 0.12, 0.025), '#facc15', 0.31, 0.27, 0.26)];
+    return { body, acc };
+  },
 };
 
 export class World {
@@ -303,13 +318,14 @@ export class World {
     this.scene.add(this.clouds);
   }
 
-  build(map, cities, buildings) {
+  build(map, cities, buildings, auctions = []) {
     this.map = map; this.cities = cities; this.buildings = buildings;
     if (this.group) this.scene.remove(this.group);
     this.group = new THREE.Group();
     this.scene.add(this.group);
 
     this.N = map.c.length;
+    this.specialCells = new Set(auctions.map(auction => auction.cell));
     this.owner = new Array(this.N).fill(null);
     this.btype = new Array(this.N).fill(null);
     this.level = new Uint8Array(this.N);
@@ -343,6 +359,19 @@ export class World {
     if (this.parcels.instanceColor) this.parcels.instanceColor.needsUpdate = true;
     this.parcels.computeBoundingSphere();
     this.group.add(this.parcels);
+
+    const markerGeometry = new THREE.OctahedronGeometry(0.24, 0);
+    for (const auction of auctions) {
+      if (auction.cell < 0 || auction.cell >= this.N) continue;
+      const marker = new THREE.Mesh(markerGeometry, new THREE.MeshStandardMaterial({
+        color: auction.kind === 'hotel' ? '#e87936' : '#64748b',
+        roughness: 0.55,
+      }));
+      const cellPos = this.pos(auction.cell);
+      marker.position.set(cellPos.x, cellPos.y + 0.34, cellPos.z);
+      marker.castShadow = true;
+      this.group.add(marker);
+    }
 
     // Construcciones: 4 variantes por tipo (niveles 0..3) en InstancedMesh
     this.bmesh = {};
@@ -381,9 +410,11 @@ export class World {
   buildTrees() {
     this.treeCells = new Map();
     for (let i = 0; i < this.N; i++) {
+      if (this.specialCells.has(i)) continue;
       if (this.map.zone[i] !== 0) continue;
       const c = this.map.c[i], r = this.map.r[i], reg = this.map.region[i];
-      if ((c * 13 + r * 7) % (reg === 'nea' ? 3 : reg === 'patagonia' ? 7 : 5) !== 0) continue;
+      const density = reg === 'nea' ? 1 / 3 : reg === 'patagonia' ? 1 / 7 : 1 / 5;
+      if (cellRandom(c, r) >= density) continue;
       if (reg === 'andes' && this.map.h[i] > 1.7) continue;
       const kind = (reg === 'andes' || reg === 'patagonia') ? 'pine' : (reg === 'cuyo' || reg === 'noa') ? 'cactus' : 'leaf';
       this.treeCells.set(i, kind);

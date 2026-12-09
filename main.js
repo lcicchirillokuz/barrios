@@ -7,14 +7,15 @@ const $ = s => document.querySelector(s);
 const fmt = n => '$' + Math.floor(n).toLocaleString('es-AR');
 const fmt2 = n => '$' + n.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const ICON = { campo: '🌾', vinedo: '🍇', casa: '🏠', bar: '🍺', fabrica: '🏭', edificio: '🏢', oficinas: '🏙️', hotel: '🏨' };
+const AUCTION_INTERVAL = 60;
+const ICON = { campo: '🌾', vinedo: '🍇', casa: '🏠', bar: '🍺', fabrica: '🏭', edificio: '🏢', oficinas: '🏙️', hotel: '🏨', hotel_especial: '🏨', ferrocarril: '🚂' };
 const REGION = { pampa: 'Región pampeana', nea: 'Litoral / NEA', noa: 'Noroeste', cuyo: 'Cuyo', patagonia: 'Patagonia', andes: 'Cordillera' };
-const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
+const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel', 'hotel_especial']);
 
 const S = {
   ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false,
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
-  players: new Map(), idx: [], history: [], active: [], season: 'verano', time: 0, dayPhase: 0,
+  players: new Map(), idx: [], history: [], active: [], auctions: [], season: 'verano', time: 0, dayPhase: 0,
   sel: null, selCity: null, pendingOffer: null,
   view: null, selCo: null, tab: 'cities', coHist: {}, googleId: null, credential: null,
 };
@@ -58,7 +59,7 @@ function init(m) {
     S.grid = new Int32Array(m.map.W * m.map.H).fill(-1);
     for (let i = 0; i < N; i++) S.grid[m.map.r[i] * m.map.W + m.map.c[i]] = i;
     applyState(m);
-    world.build(m.map, m.cities, m.buildings);
+    world.build(m.map, m.cities, m.buildings, m.auctions);
     for (const c of m.owned) applyCell(c, false);
     setupMinimap(); S.ready = true;
   } else applyState(m);
@@ -73,7 +74,7 @@ function applyCell([i, owner, type, level, builtAt], live) {
 let lastColors = '';
 function applyState(m) {
   S.players = new Map(m.players.map(p => [p.id, p]));
-  S.idx = m.idx; S.active = m.active; showEnd(m); S.season = m.season; S.time = m.time;
+  S.idx = m.idx; S.active = m.active; S.auctions = m.auctions || []; showEnd(m); S.season = m.season; S.time = m.time;
   if (typeof m.dayPhase === 'number') { S.dayPhase = m.dayPhase; world.setDayPhase(m.dayPhase); }
   if (S.history.length) m.idx.forEach((v, k) => { const h = S.history[k]; h.push(v); if (h.length > 600) h.shift(); });
   if (S.ready && m.time % 2 === 0) for (const p of m.players) { const h = S.coHist[p.id] || (S.coHist[p.id] = []); h.push(p.price); if (h.length > 300) h.shift(); }
@@ -103,7 +104,11 @@ function showEnd({ endLeft, podium }) {
 // ── fórmulas espejo del servidor (para mostrar) ──
 const isNight = () => (S.dayPhase || 0) >= (480 / 720);
 const cityF = k => 0.6 + 0.4 * S.cities[k].w;
-const landPrice = i => { const z = S.map.zone[i], k = S.map.city[i]; return S.cfg.landPrice[z] * (z ? cityF(k) : 1) * S.idx[k]; };
+const landPrice = i => {
+  const auction = S.auctions.find(item => item.cell === i);
+  if (auction) return auction.winningBid || auction.bid || auction.reserve;
+  const z = S.map.zone[i], k = S.map.city[i]; return S.cfg.landPrice[z] * (z ? cityF(k) : 1) * S.idx[k];
+};
 const buildCost = (i, t) => { const k = S.map.city[i]; return S.B[t].cost * cityF(k) * S.idx[k]; };
 const upgradeCost = i => buildCost(i, S.btype[i]) * 0.5 * (S.level[i] + 1);
 const value = i => landPrice(i) + (S.btype[i] ? buildCost(i, S.btype[i]) * (1 + 0.5 * S.level[i]) : 0);
@@ -142,10 +147,10 @@ function income(i, t = S.btype[i], level = S.level[i], owner = S.owner[i]) {
   for (const j of nb) if (S.btype[j] === 'fabrica' && S.owner[j] !== owner) inc *= 0.85;
   let reg = S.map.region[i]; if (reg === 'andes') reg = S.map.lat[i] < -39 ? 'patagonia' : 'cuyo';
   const ct = S.cities[k];
-  for (const e of S.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur) && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
+  for (const e of S.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur || t === 'hotel_especial') && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
   const night = isNight();
   if (!night && (t === 'oficinas' || t === 'campo')) inc *= 1.3;
-  if (night && (t === 'bar' || t === 'hotel')) inc *= 1.3;
+  if (night && (t === 'bar' || t === 'hotel' || t === 'hotel_especial')) inc *= 1.3;
   if (squareBlock(i, owner)) inc *= 1.5;
   const a = S.players.get(owner) || {};
   inc *= 1 + ((a.routes || 0) >= 3 ? 0.3 : a.routes === 2 ? 0.15 : 0);
@@ -154,6 +159,9 @@ function income(i, t = S.btype[i], level = S.level[i], owner = S.owner[i]) {
 }
 function canBuild(i, t) {
   const B = S.B[t], z = S.map.zone[i], city = S.cities[S.map.city[i]];
+  const auction = S.auctions.find(item => item.cell === i);
+  if (B.specialOnly && (!auction || auction.kind !== B.auctionKind || auction.status !== 'closed')) return 'Solo en el terreno correspondiente ganado en subasta';
+  if (auction && (!B.specialOnly || auction.kind !== B.auctionKind)) return 'Solo se permite la construcción especial de esta locación';
   let reg = S.map.region[i]; if (reg === 'andes') reg = S.map.lat[i] < -39 ? 'patagonia' : 'cuyo';
   if (!B.zones.includes(z)) return 'Solo zona ' + B.zones.map(x => S.cfg.zones[x].toLowerCase()).join(' o ');
   if (B.regions && !B.regions.includes(reg)) return 'Solo Cuyo, NOA o Patagonia';
@@ -218,19 +226,43 @@ function renderDetail() {
   if (key === lastKey || typing) return updateLive(me);
   lastKey = key;
   if (S.view === 'album') return renderAlbum(el, me);
+  if (S.view === 'auctions') return renderAuctions(el, me);
   if (S.view === 'bolsa') return S.selCo ? renderCo(el, me) : renderBolsa(el, me);
   if (S.selCity !== null) return renderCity(el, me);
 
   const i = S.sel, t = S.btype[i], owner = S.owner[i] && S.players.get(S.owner[i]), mine = S.owner[i] === S.you;
+  const special = S.auctions.find(item => item.cell === i);
   const z = S.map.zone[i], k = S.map.city[i], v = value(i);
-  const title = t ? `${ICON[t]} ${S.B[t].name}` : 'Parcela vacía';
+  const title = special ? `${t ? `${ICON[t]} ${S.B[t].name} · ` : ''}${special.name}` : t ? `${ICON[t]} ${S.B[t].name}` : 'Parcela vacía';
   const stars = t ? ` <span class="stars">${'★'.repeat(S.level[i])}${'☆'.repeat(S.cfg.maxLevel - S.level[i])}</span>` : '';
   let actions = '';
-  if (!S.owner[i]) {
+  if (special && !S.owner[i]) {
+    const status = special.status === 'upcoming'
+      ? `La subasta abre en ${Math.max(0, special.opensAt - S.time)} s`
+      : `Subasta abierta · ${special.bid ? `puja actual ${fmt(special.bid)}` : `oferta inicial ${fmt(special.reserve)}`}`;
+    actions = `<div class="trait">${esc(special.province)}<br>${status}</div><button class="btn primary" data-open-auctions>Ver subastas y pujar</button>`;
+  } else if (special && mine) {
+    if (!t) {
+      const specialType = special.kind === 'hotel' ? 'hotel_especial' : 'ferrocarril';
+      const cost = buildCost(i, specialType);
+      actions += `<div class="label-sm">Construcción exclusiva</div>
+        <button class="btn primary" data-b="${specialType}" ${me.money < cost ? 'disabled' : ''}>
+          ${ICON[specialType]} ${S.B[specialType].name} · ${fmt(cost)} · +${fmt2(income(i, specialType, 0, S.you))}/s
+        </button>`;
+    } else {
+      actions += `<div class="trait">${esc(S.B[t].trait)}</div>`;
+      if (S.level[i] < S.cfg.maxLevel) actions += `<button class="btn" data-a="upgrade" ${me.money < upgradeCost(i) ? 'disabled' : ''}>Mejorar · ${fmt(upgradeCost(i))} (+40% renta)</button>`;
+      actions += `<button class="btn" data-a="demolish">Demoler</button>`;
+    }
+    const others = [...S.players.values()].filter(x => x.id !== S.you);
+    if (others.length) actions += `<div class="sep"></div><div class="label-sm">Ofrecer a otro jugador</div>
+      <div class="row"><select id="offTo">${others.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select>
+      <input id="offPrice" type="number" min="1" value="${Math.round(v)}" /></div><button class="btn" data-a="offer-sell">Enviar oferta</button>`;
+  } else if (!S.owner[i]) {
     actions = `<button class="btn primary big" data-a="buy" ${me.money < v ? 'disabled' : ''}>Comprar · ${fmt(v)}</button>`;
   } else if (mine) {
     if (!t) {
-      actions += `<div class="label-sm">Construir</div><div class="build-grid">` + Object.keys(S.B).map(bt => {
+      actions += `<div class="label-sm">Construir</div><div class="build-grid">` + Object.keys(S.B).filter(bt => !S.B[bt].specialOnly).map(bt => {
         const err = canBuild(i, bt), cost = buildCost(i, bt);
         return `<button class="bopt" data-b="${bt}" ${err || me.money < cost ? 'disabled' : ''} title="${esc(S.B[bt].trait)}">
           <span class="bi">${ICON[bt]}</span><b>${S.B[bt].name}</b>
@@ -241,7 +273,7 @@ function renderDetail() {
       if (S.level[i] < S.cfg.maxLevel) actions += `<button class="btn" data-a="upgrade" ${me.money < upgradeCost(i) ? 'disabled' : ''}>Mejorar · ${fmt(upgradeCost(i))} (+40% renta)</button>`;
       actions += `<button class="btn" data-a="demolish">Demoler</button>`;
     }
-    actions += `<button class="btn danger" data-a="sell">Vender al banco · ${fmt(v * S.cfg.sellRatio)}</button>`;
+    if (!special) actions += `<button class="btn danger" data-a="sell">Vender al banco · ${fmt(v * S.cfg.sellRatio)}</button>`;
     const others = [...S.players.values()].filter(x => x.id !== S.you);
     if (others.length) actions += `<div class="sep"></div><div class="label-sm">Ofrecer a otro jugador</div>
       <div class="row"><select id="offTo">${others.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select>
@@ -252,7 +284,7 @@ function renderDetail() {
   }
   el.innerHTML = `
     <div class="detail-title">${title}${stars}</div>
-    <div class="detail-sub">${esc(where(i))} · ${REGION[S.map.region[i]]}<br>Zona ${S.cfg.zones[z].toLowerCase()} · índice ${esc(S.cities[k].name)} <b data-live="idx">${S.idx[k].toFixed(2)}</b></div>
+    <div class="detail-sub">${special ? `${esc(special.province)} · ` : ''}${esc(where(i))} · ${REGION[S.map.region[i]]}<br>Zona ${S.cfg.zones[z].toLowerCase()} · índice ${esc(S.cities[k].name)} <b data-live="idx">${S.idx[k].toFixed(2)}</b></div>
     <div class="stats">
       <div class="stat"><b data-live="value">${fmt(v)}</b><span>Valor</span></div>
       <div class="stat"><b data-live="inc">${fmt2(income(i))}/s</b><span>Renta</span></div>
@@ -261,10 +293,12 @@ function renderDetail() {
     <div class="actions">${actions}</div>`;
   el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a, i));
   el.querySelectorAll('[data-b]').forEach(b => b.onclick = () => send({ t: 'build', cell: i, type: b.dataset.b }));
+  el.querySelectorAll('[data-open-auctions]').forEach(b => b.onclick = () => { S.view = 'auctions'; lastKey = ''; renderDetail(); });
 }
 
 function detailKey(me) {
   if (S.view === 'album') return 'a|' + (me.album || []).join() + '|' + me.routes;
+  if (S.view === 'auctions') return ['au', ...S.auctions.map(a => [a.id, a.status, a.bid, a.leader, a.winner, a.endsAt, S.owner[a.cell], S.btype[a.cell]].join(':')), ...S.auctions.map(a => me.money >= (a.bid ? a.bid + Math.max(1000, Math.ceil(a.bid * 0.05 / 1000) * 1000) : a.reserve) ? 1 : 0)].join('|');
   if (S.view === 'bolsa') {
     if (!S.selCo) return ['b', S.tab, [...S.players.keys()].join(), JSON.stringify(me.shares), JSON.stringify(me.stocks)].join('|');
     const p = S.players.get(S.selCo); if (!p) return 'gone';
@@ -279,6 +313,17 @@ function detailKey(me) {
 function updateLive(me) {
   const el = $('#detail'), set = (k, t) => { const n = el.querySelector(`[data-live=${k}]`); if (n) n.textContent = t; };
   if (S.view === 'album') return;
+  if (S.view === 'auctions') {
+    for (const node of el.querySelectorAll('[data-countdown]')) {
+      const auction = S.auctions.find(item => item.id === node.dataset.countdown);
+      if (!auction) continue;
+      const seconds = auction.status === 'upcoming' ? auction.opensAt - S.time : auction.endsAt === null ? null : auction.endsAt - S.time;
+      node.textContent = seconds === null ? 'esperando puja' : `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.max(0, seconds) % 60).padStart(2, '0')}`;
+    }
+    for (const button of el.querySelectorAll('[data-bid]')) button.disabled = me.money < Number(button.dataset.amount);
+    for (const button of el.querySelectorAll('[data-build-special]')) button.disabled = me.money < Number(button.dataset.amount);
+    return;
+  }
   if (S.view === 'bolsa') {
     if (!S.selCo) {
       el.querySelectorAll('tr[data-row]').forEach(tr => {
@@ -307,6 +352,50 @@ function renderAlbum(el, me) {
     <div class="detail-sub">Tené al menos 1 parcela en todas las provincias de una región y toda tu renta de esa región sube un 5%.<br>Rutas comerciales: construcciones en ${r} ciudad${r === 1 ? '' : 'es'} → ${r >= 3 ? '+30%' : r === 2 ? '+15%' : 'sin bono (hacen falta 2)'}.</div>
     ${regs.map(g => { const ps = S.provinces.map((p, n) => [p, n]).filter(([p]) => p.region === g), got = ps.filter(([, n]) => have.has(n)).length;
       return `<div class="label-sm">${esc(REGION[g])} · ${got}/${ps.length}${done.has(g) ? ' · ✅ +5% renta' : ''}</div><div class="trait">${ps.map(([p, n]) => `${have.has(n) ? '✅' : '▫️'} ${esc(p.name)}`).join(' · ')}</div>`; }).join('')}`;
+}
+
+function renderAuctions(el, me) {
+  const cards = S.auctions.map(auction => {
+    const owner = S.owner[auction.cell] && S.players.get(S.owner[auction.cell]);
+    const leader = S.players.get(auction.leader);
+    const building = S.btype[auction.cell];
+    const nextBid = auction.bid ? auction.bid + Math.max(1000, Math.ceil(auction.bid * 0.05 / 1000) * 1000) : auction.reserve;
+    const costType = auction.kind === 'hotel' ? 'hotel_especial' : 'ferrocarril';
+    const buildPrice = buildCost(auction.cell, costType);
+    let status;
+    if (auction.status === 'upcoming') {
+      status = `Abre en <b data-countdown="${esc(auction.id)}"></b>`;
+    } else if (auction.status === 'open') {
+      status = `${leader ? `Puja ${fmt(auction.bid)} · ${esc(leader.name)}` : `Sin pujas · base ${fmt(auction.reserve)}`} · <span data-countdown="${esc(auction.id)}">${auction.endsAt === null ? 'esperando puja' : ''}</span>`;
+    } else {
+      const winner = S.players.get(auction.winner);
+      status = `Adjudicada por ${fmt(auction.winningBid)}${winner ? ` a ${esc(winner.name)}` : ''}${owner && owner.id !== auction.winner ? ` · ahora de ${esc(owner.name)}` : ''}`;
+    }
+    let actions = `<button class="btn slim" data-jump="${esc(auction.id)}">Ver lugar</button>`;
+    if (auction.status === 'open') {
+      actions += `<button class="btn primary slim" data-bid="${esc(auction.id)}" data-amount="${nextBid}" ${me.money < nextBid ? 'disabled' : ''}>Pujar · ${fmt(nextBid)}</button>`;
+    } else if (auction.status === 'closed' && owner && owner.id === S.you && !building) {
+      actions += `<button class="btn primary slim" data-build-special="${esc(auction.id)}" data-amount="${buildPrice}" ${me.money < buildPrice ? 'disabled' : ''}>Construir · ${fmt(buildPrice)}</button>`;
+    } else if (building) {
+      actions += `<span class="auction-built">${ICON[building]} ${esc(S.B[building].name)}</span>`;
+    }
+    return `<article class="auction-card"><div class="auction-head"><b>${auction.kind === 'hotel' ? '🏨' : '🚂'} ${esc(auction.name)}</b><small>${esc(auction.province)}</small></div>
+      <div class="auction-status">${status}</div><div class="auction-actions">${actions}</div></article>`;
+  }).join('');
+  el.innerHTML = `<div class="detail-title">🔨 Subastas especiales</div>
+    <div class="detail-sub">Una nueva locación cada ${AUCTION_INTERVAL / 60} minuto. La puja mínima sube al menos $1.000 (o 5%); 10 segundos sin nuevas pujas adjudican el lote. El dinero ofertado queda reservado y se devuelve si te superan.</div>
+    <div class="auction-list">${cards}</div>`;
+  el.querySelectorAll('[data-bid]').forEach(button => button.onclick = () => send({ t: 'bid', auctionId: button.dataset.bid }));
+  el.querySelectorAll('[data-build-special]').forEach(button => {
+    button.onclick = () => {
+      const auction = S.auctions.find(item => item.id === button.dataset.buildSpecial);
+      if (auction) send({ t: 'build', cell: auction.cell, type: auction.kind === 'hotel' ? 'hotel_especial' : 'ferrocarril' });
+    };
+  });
+  el.querySelectorAll('[data-jump]').forEach(button => button.onclick = () => {
+    const auction = S.auctions.find(item => item.id === button.dataset.jump);
+    if (auction) world.jumpTo(S.map.c[auction.cell] - S.map.W / 2 + 0.5, S.map.r[auction.cell] - S.map.H / 2 + 0.5);
+  });
 }
 function renderCity(el, me) {
   const k = S.selCity, ct = S.cities[k], p = S.cfg.shareBase * S.idx[k], have = me.shares[k] || 0, c = change(k);
@@ -481,6 +570,7 @@ fetch('/config').then(r => r.json()).then(cfg => {
 }).catch(() => {});
 $('#logoutBtn').onclick = () => { localStorage.removeItem('barrios_token'); try { google.accounts.id.disableAutoSelect(); } catch {} location.reload(); };
 $('#albumBtn')?.addEventListener('click', () => { S.view = S.view === 'album' ? null : 'album'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); });
+$('#auctionsBtn').onclick = () => { S.view = S.view === 'auctions' ? null : 'auctions'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); };
 $('#bolsaBtn').onclick = () => (S.view === 'bolsa' ? (S.view = null, S.selCo = null, lastKey = '', renderDetail()) : openBolsa());
 $('#joinBtn').onclick = doJoin;
 $('#nameInput').addEventListener('keydown', e => e.key === 'Enter' && doJoin());

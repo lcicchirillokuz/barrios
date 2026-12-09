@@ -4,7 +4,8 @@
   "description": "BARRIOS: juego online de bienes raíces en toda Argentina (Three.js + WebSocket)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"

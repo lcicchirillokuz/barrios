@@ -45,6 +45,7 @@ La partida se guarda en Postgres si existe `DATABASE_URL` (Neon); si no, en `dat
 - **Temporadas:** cada 3 minutos cambia verano ↔ invierno (la costa y el sur en verano; la nieve y el norte en invierno).
 - **Mercado por ciudad:** cada ciudad tiene un índice. Comprar, construir y comprar cuotas lo sube; vender lo baja. Las noticias lo sacuden. En la barra de abajo comprás y vendés **cuotas** de cada ciudad para especular.
 - **Ofertas entre jugadores:** ofrecé tus parcelas u ofertá por las de otros.
+- **Subastas especiales:** cada minuto se habilita una locación turística (17 destinos) o un terreno ferroviario (uno por ciudad). La puja sube al menos $1.000 o un 5%; tras 10 segundos sin nuevas ofertas se adjudica. El hotel especial cuesta $250.000 y la vía férrea $50.000 para construir; las pujas quedan reservadas y se devuelven si te superan.
 - Ranking por patrimonio: efectivo + parcelas + cuotas.
 
 **Controles:** arrastrar = mover · clic derecho = girar · rueda = zoom · WASD/flechas · clic en el minimapa para viajar · Esc para cerrar el panel.

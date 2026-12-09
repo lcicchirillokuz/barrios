@@ -49,6 +49,26 @@ const CITIES = [
   { id: 'malvinas', name: 'Puerto Argentino', lat: -51.70, lon: -57.85, w: 0.4 },
 ];
 
+const SPECIAL_LOCATIONS = [
+  { id: 'iguazu-falls', name: 'Cataratas del Iguazú', province: 'Misiones', lat: -25.695, lon: -54.436 },
+  { id: 'salinas-grandes', name: 'Salinas Grandes', province: 'Salta y Jujuy', lat: -23.75, lon: -66.03 },
+  { id: 'humahuaca', name: 'Quebrada de Humahuaca', province: 'Jujuy', lat: -23.20, lon: -65.35 },
+  { id: 'hornocal', name: 'Serranía de Hornocal', province: 'Jujuy', lat: -23.20, lon: -65.47 },
+  { id: 'piedra-pomez', name: 'Campo de Piedra Pómez', province: 'Catamarca', lat: -26.65, lon: -67.51 },
+  { id: 'talampaya', name: 'Parque Nacional Talampaya', province: 'La Rioja', lat: -29.80, lon: -67.80 },
+  { id: 'ischigualasto', name: 'Parque Provincial Ischigualasto', province: 'San Juan', lat: -30.15, lon: -67.85 },
+  { id: 'banado-estrella', name: 'Bañado La Estrella', province: 'Formosa', lat: -24.65, lon: -60.25 },
+  { id: 'esteros-ibera', name: 'Esteros del Iberá', province: 'Corrientes', lat: -28.50, lon: -57.20 },
+  { id: 'aconcagua', name: 'Parque Provincial Aconcagua', province: 'Mendoza', lat: -32.65, lon: -70.01 },
+  { id: 'payunia', name: 'Reserva Provincial La Payunia', province: 'Mendoza', lat: -36.00, lon: -68.50 },
+  { id: 'mina-clavero', name: 'Río Mina Clavero', province: 'Córdoba', lat: -31.72, lon: -65.00 },
+  { id: 'sierra-ventana', name: 'Sierra de la Ventana', province: 'Buenos Aires', lat: -38.12, lon: -61.80 },
+  { id: 'nahuel-huapi', name: 'Parque Nacional Nahuel Huapi', province: 'Río Negro y Neuquén', lat: -40.82, lon: -71.60 },
+  { id: 'siete-lagos', name: 'Camino de los Siete Lagos', province: 'Neuquén', lat: -40.40, lon: -71.50 },
+  { id: 'alerces', name: 'Parque Nacional Los Alerces', province: 'Chubut', lat: -42.80, lon: -71.70 },
+  { id: 'peninsula-valdes', name: 'Península Valdés', province: 'Chubut', lat: -42.50, lon: -63.90 },
+];
+
 // Provincias: [nombre, región, puntos de referencia lat,lon]. Los límites salen del punto más cercano (aproximados).
 const PROV_DATA = [
   ['Buenos Aires','pampa','-34.92,-57.95;-38.72,-62.27;-38,-57.55;-37.32,-59.13;-34.59,-60.95;-36,-62.7;-34.4,-59.2;-39,-61.5'],
@@ -110,6 +130,18 @@ function region(lat, lon) {
 }
 function hash(a, b) { let h = (a * 374761393 + b * 668265263) >>> 0; h = (h ^ (h >>> 13)) * 1274126177 >>> 0; return (h & 0xffff) / 0xffff; }
 
+function nearestFreeCell(cells, used, lat, lon, urbanOnly = false) {
+  let best = -1, bestDistance = Infinity;
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    if (used.has(i) || (urbanOnly && !cell.zone)) continue;
+    const dx = (cell.lon - lon) * Math.cos(lat * Math.PI / 180);
+    const distance = (cell.lat - lat) ** 2 + dx ** 2;
+    if (distance < bestDistance) { best = i; bestDistance = distance; }
+  }
+  return best;
+}
+
 function buildMap() {
   const W = Math.ceil((LON1 - LON0) / LON_STEP), H = Math.ceil((LAT1 - LAT0) / LAT_STEP);
   const toCR = (lat, lon) => [Math.floor((lon - LON0) / LON_STEP), Math.floor((LAT1 - lat) / LAT_STEP)];
@@ -161,7 +193,22 @@ function buildMap() {
     id, name, w, tur: !!tur, season: season || null, c, r,
     cells: cells.filter(x => x.city === k && x.zone > 0).length,
   }));
-  return { W, H, cells, grid, cities: cityList };
+  const usedCells = new Set();
+  const specialLots = SPECIAL_LOCATIONS.map(location => {
+    const cell = nearestFreeCell(cells, usedCells, location.lat, location.lon);
+    usedCells.add(cell);
+    return { ...location, kind: 'hotel', cell };
+  });
+  for (const city of cityCells) {
+    const cell = nearestFreeCell(cells, usedCells, city.lat, city.lon, true);
+    usedCells.add(cell);
+    specialLots.push({
+      id: `rail-${city.id}`, kind: 'rail', name: `Vía férrea · ${city.name}`,
+      province: PROVINCES[provinceOf(city.lat, city.lon)].name,
+      lat: city.lat, lon: city.lon, cell,
+    });
+  }
+  return { W, H, cells, grid, cities: cityList, specialLots };
 }
 
 module.exports = { buildMap, PROVINCES };

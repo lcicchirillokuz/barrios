@@ -103,6 +103,7 @@ function attach() {
         case 'buy': err = game.buy(pl, i); break;
         case 'sell': err = game.sell(pl, i); break;
         case 'build': err = game.build(pl, i, m.type); break;
+        case 'bid': err = game.bid(pl, String(m.auctionId)); break;
         case 'upgrade': err = game.upgrade(pl, i); break;
         case 'demolish': err = game.demolish(pl, i); break;
         case 'fund': err = game.fund(pl, Number(m.city), m.qty); break;
@@ -113,7 +114,7 @@ function attach() {
         default: return;
       }
       if (err) send(ws, { t: 'error', text: err });
-      else send(ws, { t: 'ok', action: m.t, cell: i });
+      else send(ws, { t: 'ok', action: m.t, ...(m.t === 'bid' ? {} : { cell: i }) });
       pushState();
     });
     ws.on('close', () => {

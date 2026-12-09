@@ -18,6 +18,8 @@ const CFG = {
   zones: ['Rural', 'Urbana', 'Céntrica'],
   landPrice: [120, 420, 1200],
 };
+const AUCTION_INTERVAL = 60;
+const AUCTION_IDLE = 10;
 
 const BUILDINGS = {
   campo:    { name: 'Campo',    cost: 220,  inc: 5.5,  zones: [0],    trait: '+12% por cada campo tuyo pegado (máx. +48%). +30% de renta de día.' },
@@ -28,13 +30,15 @@ const BUILDINGS = {
   edificio: { name: 'Edificio', cost: 2400, inc: 58,   zones: [2],    trait: 'Solo céntrica. Valoriza la ciudad el doble al construirlo.' },
   oficinas: { name: 'Oficinas', cost: 4200, inc: 95,   zones: [2],    trait: 'Renta × índice² de la ciudad: gana mucho en auge. +30% de renta de día.' },
   hotel:    { name: 'Hotel',    cost: 3200, inc: 62,   zones: [1, 2], tourist: true, trait: 'Solo ciudades turísticas: ×3 en temporada alta, ×0,6 fuera. +30% de noche.' },
+  hotel_especial: { name: 'Hotel especial', cost: 250000, inc: 1500, zones: [0, 1, 2], specialOnly: true, auctionKind: 'hotel', trait: 'Construcción premium en una locación turística ganada en subasta.' },
+  ferrocarril: { name: 'Vía férrea', cost: 50000, inc: 250, zones: [0, 1, 2], specialOnly: true, auctionKind: 'rail', trait: 'Construcción en un terreno ferroviario ganado en subasta.' },
 };
 
 const NEWS = [
   { text: 'Cosecha récord en la pampa húmeda', types: ['campo'], region: 'pampa', mult: 1.45, delta: 0.08, dur: 90 },
   { text: 'Sequía golpea al campo argentino', types: ['campo'], mult: 0.55, delta: -0.07, dur: 90 },
   { text: 'Boom exportador de vinos argentinos', types: ['vinedo'], mult: 1.6, delta: 0.09, dur: 110 },
-  { text: 'Finde largo: récord de ocupación hotelera', types: ['hotel', 'bar'], tur: true, mult: 1.5, delta: 0.1, dur: 80 },
+  { text: 'Finde largo: récord de ocupación hotelera', types: ['hotel', 'hotel_especial', 'bar'], tur: true, mult: 1.5, delta: 0.1, dur: 80 },
   { text: 'Créditos hipotecarios impulsan la construcción', types: ['casa', 'edificio'], mult: 1.35, delta: 0.08, dur: 100 },
   { text: 'Fiebre corporativa en los centros financieros', types: ['oficinas'], mult: 1.5, delta: 0.11, dur: 90 },
   { text: 'Suba de tarifas industriales frena fábricas', types: ['fabrica'], mult: 0.65, delta: -0.06, dur: 85 },
@@ -42,9 +46,23 @@ const NEWS = [
 ];
 
 const COLORS = ['#ef476f', '#118ab2', '#06d6a0', '#f77f00', '#8338ec', '#e63946', '#2a9d8f', '#d62828', '#3a86ff', '#fb5607'];
-const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
+const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel', 'hotel_especial']);
 const FILL_TO_END = 0.85;
 const EXTRA_SECONDS = 600;
+
+function makeAuctions(map, startTime = 0) {
+  return map.specialLots.map((lot, index) => ({
+    ...lot,
+    reserve: lot.kind === 'hotel' ? 25000 : 10000,
+    bid: 0,
+    leader: null,
+    winner: null,
+    winningBid: 0,
+    opensAt: startTime + (index + 1) * AUCTION_INTERVAL,
+    endsAt: null,
+    status: 'upcoming',
+  }));
+}
 
 class Game {
   constructor(saved) {
@@ -65,6 +83,8 @@ class Game {
     this.offers = [];
     this.events = [];
     this.dirty = new Set();
+    this.auctions = makeAuctions(this.map);
+    this.specialByCell = new Map(this.auctions.map(auction => [auction.cell, auction]));
     this.time = 0;
     this.nextNews = 45;
     this.endLeft = null;
@@ -79,10 +99,17 @@ class Game {
   dayPhase() { return (this.time % CFG.dayCycle) / CFG.dayCycle; }
 
   cityF(k) { return 0.6 + 0.4 * this.map.cities[k].w; }
-  landPrice(i) { const c = this.map.cells[i]; return CFG.landPrice[c.zone] * (c.zone ? this.cityF(c.city) : 1) * this.idx[c.city]; }
+  landPrice(i) {
+    const c = this.map.cells[i], auction = this.specialByCell.get(i);
+    if (auction) return auction.winningBid || auction.bid || auction.reserve;
+    return CFG.landPrice[c.zone] * (c.zone ? this.cityF(c.city) : 1) * this.idx[c.city];
+  }
   buildCost(i, t) { const c = this.map.cells[i]; return BUILDINGS[t].cost * this.cityF(c.city) * this.idx[c.city]; }
   upgradeCost(i) { return this.buildCost(i, this.btype[i]) * 0.5 * (this.level[i] + 1); }
   value(i) { return this.landPrice(i) + (this.btype[i] ? this.buildCost(i, this.btype[i]) * (1 + 0.5 * this.level[i]) : 0); }
+  nextBid(auction) {
+    return auction.bid ? auction.bid + Math.max(1000, Math.ceil(auction.bid * 0.05 / 1000) * 1000) : auction.reserve;
+  }
 
   neighbors(i) {
     const { W, H, cells, grid } = this.map, { c, r } = cells[i], out = [];
@@ -156,13 +183,13 @@ class Game {
     let reg = cell.region; if (reg === 'andes') reg = cell.lat < -39 ? 'patagonia' : 'cuyo';
     const ct = this.map.cities[k];
     for (const e of this.active) {
-      if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur) && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
+      if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur || t === 'hotel_especial') && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
     }
 
     // Bonus día / noche
     const night = this.isNight();
     if (!night && (t === 'oficinas' || t === 'campo')) inc *= 1.3;
-    if (night && (t === 'bar' || t === 'hotel')) inc *= 1.3;
+    if (night && (t === 'bar' || t === 'hotel' || t === 'hotel_especial')) inc *= 1.3;
 
     // Bonus manzana 2x2, rutas comerciales y álbum de provincias
     if (this.squareBlock(i, owner)) inc *= 1.5;
@@ -207,6 +234,7 @@ class Game {
   buy(pl, i) {
     const c = this.map.cells[i];
     if (!c) return 'Parcela inválida';
+    if (this.specialByCell.has(i)) return 'Esta locación se adjudica por subasta';
     if (this.owner[i]) return 'Ya tiene dueño';
     const cost = this.landPrice(i);
     if (pl.money < cost) return 'No te alcanza la plata';
@@ -220,6 +248,7 @@ class Game {
 
   sell(pl, i) {
     if (this.owner[i] !== pl.id) return 'No es tuya';
+    if (this.specialByCell.has(i)) return 'Las locaciones especiales no se venden al banco';
     const payout = this.value(i) * CFG.sellRatio;
     pl.money += payout;
     this.owner[i] = null; this.btype[i] = null; this.level[i] = 0; this.builtAt[i] = 0;
@@ -234,10 +263,13 @@ class Game {
     if (!c || !B) return 'Construcción inválida';
     if (this.owner[i] !== pl.id) return 'No es tuya';
     if (this.btype[i]) return 'Ya hay algo construido';
+    const auction = this.specialByCell.get(i);
+    if (B.specialOnly && (!auction || auction.kind !== B.auctionKind || auction.status !== 'closed')) return 'Solo se construye en el terreno correspondiente ganado en subasta';
+    if (auction && (!B.specialOnly || auction.kind !== B.auctionKind || auction.status !== 'closed')) return 'En esta locación solo se permite su construcción especial';
     let reg = c.region; if (reg === 'andes') reg = c.lat < -39 ? 'patagonia' : 'cuyo';
     if (!B.zones.includes(c.zone)) return 'No se puede construir en esta zona';
     if (B.regions && !B.regions.includes(reg)) return 'Solo en Cuyo, NOA o Patagonia';
-    if (B.tourist && !this.map.cities[c.city].tur) return 'Solo en ciudades turísticas';
+    if (B.tourist && !B.specialOnly && !this.map.cities[c.city].tur) return 'Solo en ciudades turísticas';
     const cost = this.buildCost(i, t);
     if (pl.money < cost) return 'No te alcanza la plata';
     pl.money -= cost;
@@ -246,6 +278,44 @@ class Game {
     this.bumpCity(c.city, (t === 'edificio' ? 0.024 : t === 'fabrica' ? -0.008 : 0.012) / Math.max(1, this.map.cities[c.city].w));
     this.dirty.add(i);
     return null;
+  }
+
+  bid(pl, id) {
+    const auction = this.auctions.find(item => item.id === id);
+    if (!auction || auction.status !== 'open') return 'La subasta no está abierta';
+    const amount = this.nextBid(auction);
+    if (pl.money < amount) return 'No te alcanza la plata para esa puja';
+    const previous = this.players.get(auction.leader);
+    if (previous) previous.money += auction.bid;
+    pl.money -= amount;
+    auction.bid = amount;
+    auction.leader = pl.id;
+    auction.endsAt = this.time + AUCTION_IDLE;
+    return null;
+  }
+
+  reconcileAuctionCells() {
+    const reserved = new Set();
+    for (const auction of this.auctions) {
+      const currentCell = this.map.cells[auction.cell];
+      const occupied = !currentCell || reserved.has(auction.cell) || (this.owner[auction.cell] && auction.status !== 'closed');
+      if (occupied) {
+        let replacement = -1, bestDistance = Infinity;
+        for (const urbanOnly of [auction.kind === 'rail', false]) {
+          for (let i = 0; i < this.map.cells.length; i++) {
+            const cell = this.map.cells[i];
+            if (reserved.has(i) || this.owner[i] || (urbanOnly && !cell.zone)) continue;
+            const dx = (cell.lon - auction.lon) * Math.cos(auction.lat * Math.PI / 180);
+            const distance = (cell.lat - auction.lat) ** 2 + dx ** 2;
+            if (distance < bestDistance) { replacement = i; bestDistance = distance; }
+          }
+          if (replacement >= 0) break;
+        }
+        if (replacement < 0) throw new Error(`No hay una parcela libre para la subasta ${auction.id}`);
+        auction.cell = replacement;
+      }
+      reserved.add(auction.cell);
+    }
   }
 
   upgrade(pl, i) {
@@ -361,6 +431,23 @@ class Game {
     // Vencimiento de noticias y ofertas
     this.active = this.active.filter(e => --e.left > 0);
     this.offers = this.offers.filter(o => --o.ttl > 0);
+    for (const auction of this.auctions) {
+      if (auction.status === 'upcoming' && this.time >= auction.opensAt) {
+        auction.status = 'open';
+        this.events.push({ t: 'toast', text: `Subasta abierta: ${auction.name} · oferta inicial ${auction.reserve.toLocaleString('es-AR')}` });
+      }
+      if (auction.status === 'open' && auction.endsAt !== null && this.time >= auction.endsAt) {
+        const winner = this.players.get(auction.leader);
+        if (!winner) continue;
+        auction.status = 'closed';
+        auction.winner = winner.id;
+        auction.winningBid = auction.bid;
+        this.owner[auction.cell] = winner.id;
+        this.ownV++;
+        this.dirty.add(auction.cell);
+        this.events.push({ t: 'toast', text: `${winner.name} ganó ${auction.name} por $${auction.winningBid.toLocaleString('es-AR')}` });
+      }
+    }
 
     // Oscilación de índices por ciudad
     for (let k = 0; k < this.idx.length; k++) {
@@ -427,6 +514,12 @@ class Game {
 
   recalc() {
     for (const p of this.players.values()) { p.parcels = 0; p.worth = p.money; p.float = 0; }
+    for (const auction of this.auctions) {
+      if (auction.status === 'open' && auction.leader) {
+        const leader = this.players.get(auction.leader);
+        if (leader) leader.worth += auction.bid;
+      }
+    }
     for (let i = 0; i < this.owner.length; i++) {
       const o = this.owner[i]; if (!o) continue;
       const p = this.players.get(o); if (!p) continue;
@@ -468,6 +561,7 @@ class Game {
       players,
       idx: this.idx,
       active: this.active,
+      auctions: this.auctions,
       season: this.season(),
       time: this.time,
       dayPhase: this.dayPhase(),
@@ -499,7 +593,7 @@ class Game {
     const owned = [];
     for (let i = 0; i < this.owner.length; i++) if (this.owner[i]) owned.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
     const players = [...this.players.values()].map(({ online, ...rest }) => rest);
-    return { time: this.time, idx: this.idx, players, owned };
+    return { time: this.time, idx: this.idx, players, owned, auctions: this.auctions };
   }
 
   load(s) {
@@ -518,6 +612,13 @@ class Game {
         this.owner[i] = o; this.btype[i] = b || null; this.level[i] = l || 0; this.builtAt[i] = ba || 0;
       }
     }
+    if (Array.isArray(s.auctions) && s.auctions.length === this.auctions.length) {
+      this.auctions = this.auctions.map((auction, i) => ({ ...auction, ...s.auctions[i] }));
+    } else {
+      this.auctions = makeAuctions(this.map, this.time);
+    }
+    this.reconcileAuctionCells();
+    this.specialByCell = new Map(this.auctions.map(auction => [auction.cell, auction]));
     this.ownV++;
     this.recalc();
   }
@@ -529,6 +630,8 @@ class Game {
     this.idx = new Array(C).fill(1.0); this.idxVel = new Array(C).fill(0);
     this.history = Array.from({ length: C }, () => [1.0]);
     this.active = []; this.offers = []; this.dirty.clear();
+    this.auctions = makeAuctions(this.map);
+    this.specialByCell = new Map(this.auctions.map(auction => [auction.cell, auction]));
     this.time = 0; this.endLeft = null; this.podium = null; this.ownV++;
     for (const p of this.players.values()) {
       Object.assign(p, { money: CFG.startMoney, shares: {}, stocks: {}, stockMult: 1, parcels: 0, income: 0, worth: CFG.startMoney, price: 10, float: 0 });
