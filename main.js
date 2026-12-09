@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 import { World } from './world.js';
 
+console.info('[client] init-diagnostic=1');
 const $ = s => document.querySelector(s);
 const fmt = n => '$' + Math.floor(n).toLocaleString('es-AR');
 const fmt2 = n => '$' + n.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -40,7 +41,15 @@ setInterval(() => { if (S.joined) fetch('/health').catch(() => {}); }, 240000);
 
 function handle(m) {
   switch (m.t) {
-    case 'init': if (m.fresh) return location.reload(); return init(m);
+    case 'init':
+      console.info('[init-received]', JSON.stringify({
+        diagnosticId: m.diagnosticId || null,
+        adminConfigured: m.adminConfigured === true,
+        adminConfiguredFieldPresent: Object.prototype.hasOwnProperty.call(m, 'adminConfigured'),
+        fresh: !!m.fresh,
+      }));
+      if (m.fresh) return location.reload();
+      return init(m);
     case 'cells': for (const c of m.cells) applyCell(c, true); drawMinimap(); lastKey = ''; renderDetail(); break;
     case 'state': applyState(m); break;
     case 'news': showNews(m); break;

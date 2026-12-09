@@ -5,6 +5,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { Game } = require('./game');
 const storage = require('./storage');
@@ -15,7 +16,8 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID ?? '1027293263973-mhjo6mb5
 const LOGIN_REQUIRED = !!GOOGLE_CLIENT_ID && !GOOGLE_CLIENT_ID.startsWith('__') && process.env.ALLOW_GUESTS !== '1';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const ADMIN_ENABLED = !!ADMIN_EMAIL && LOGIN_REQUIRED;
-console.info('[startup] Admin configuration:', JSON.stringify({
+const SERVER_INSTANCE_ID = crypto.randomBytes(6).toString('hex');
+console.info(`[startup instance=${SERVER_INSTANCE_ID} pid=${process.pid}] Admin configuration:`, JSON.stringify({
   adminEmailPresent: !!ADMIN_EMAIL,
   loginRequired: LOGIN_REQUIRED,
   adminEnabled: ADMIN_ENABLED,
@@ -66,6 +68,7 @@ async function verifyGoogle(credential) {
 
 let game;
 const sockets = new Map(); // ws -> playerId
+let initDiagnosticSequence = 0;
 
 function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 function sendTo(playerId, msg) { for (const [ws, id] of sockets) if (id === playerId) send(ws, msg); }
@@ -94,7 +97,15 @@ async function handleJoin(ws, m) {
   if (m.name && String(m.name).trim()) pl.name = String(m.name).trim().slice(0, 18);
   pl.online = true;
   sockets.set(ws, pl.id);
-  send(ws, { ...game.initFor(pl), adminConfigured: ADMIN_ENABLED });
+  const diagnosticId = `${SERVER_INSTANCE_ID}-${++initDiagnosticSequence}`;
+  const initMessage = { ...game.initFor(pl), adminConfigured: ADMIN_ENABLED, diagnosticId };
+  console.info(`[join-init instance=${SERVER_INSTANCE_ID} pid=${process.pid}]`, JSON.stringify({
+    diagnosticId,
+    adminEnabled: ADMIN_ENABLED,
+    adminConfigured: initMessage.adminConfigured,
+    initType: initMessage.t,
+  }));
+  send(ws, initMessage);
 }
 
 function attach() {
