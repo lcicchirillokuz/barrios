@@ -15,6 +15,11 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID ?? '1027293263973-mhjo6mb5
 const LOGIN_REQUIRED = !!GOOGLE_CLIENT_ID && !GOOGLE_CLIENT_ID.startsWith('__') && process.env.ALLOW_GUESTS !== '1';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const ADMIN_ENABLED = !!ADMIN_EMAIL && LOGIN_REQUIRED;
+console.info('[startup] Admin configuration:', JSON.stringify({
+  adminEmailPresent: !!ADMIN_EMAIL,
+  loginRequired: LOGIN_REQUIRED,
+  adminEnabled: ADMIN_ENABLED,
+}));
 if (!ADMIN_ENABLED) console.warn('⚠️ Configurá ADMIN_EMAIL y el inicio de sesión con Google para poder iniciar la partida.');
 
 // Todo está en la raíz del proyecto; solo se sirven estos archivos al navegador.
