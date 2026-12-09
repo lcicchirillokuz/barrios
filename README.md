@@ -56,4 +56,4 @@ La partida se guarda en Postgres si existe `DATABASE_URL` (Neon); si no, en `dat
 - `storage.js` – guardado en Postgres o en archivo
 - `game.js` – reglas, economía, construcciones y mercado (el balance está arriba de todo)
 - `map.js` + `argentina.json` – genera la grilla de Argentina y las ciudades (con `LAT_STEP` cambiás el tamaño de parcela)
-- `public/js/world.js` – mundo 3D · `public/js/main.js` – conexión e interfaz
+- `index.html` + `style.css` – página · `world.js` – mundo 3D · `main.js` – conexión e interfaz

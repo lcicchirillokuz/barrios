@@ -1,5 +1,5 @@
 'use strict';
-// Servidor: sirve la carpeta public/, maneja el juego online por WebSocket,
+// Servidor: sirve index.html, style.css, main.js y world.js, maneja el juego online por WebSocket,
 // el inicio de sesión con Google y el guardado de la partida.
 // Uso:  npm install   y   npm start   → abrir http://localhost:3000
 const http = require('http');
@@ -14,7 +14,9 @@ const PORT = process.env.PORT || 3000;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID ?? '1027293263973-mhjo6mb56qsisn7r2d4p15pin04a31fl.apps.googleusercontent.com';
 const LOGIN_REQUIRED = !!GOOGLE_CLIENT_ID && !GOOGLE_CLIENT_ID.startsWith('__') && process.env.ALLOW_GUESTS !== '1';
 
-const PUB = path.join(__dirname, 'public');
+// Todo está en la raíz del proyecto; solo se sirven estos archivos al navegador.
+const PUB = __dirname;
+const PUBLIC_FILES = new Set(['/index.html', '/style.css', '/main.js', '/world.js']);
 const THREE_DIR = path.join(__dirname, 'node_modules', 'three');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
@@ -27,6 +29,7 @@ const server = http.createServer((req, res) => {
   if (p === '/health') { res.writeHead(200); return res.end('ok'); }
   if (p === '/') p = '/index.html';
   // Three.js se sirve desde node_modules (no depende de internet)
+  if (!p.startsWith('/vendor/three/') && !PUBLIC_FILES.has(p)) { res.writeHead(404); return res.end('No encontrado'); }
   const root = p.startsWith('/vendor/three/') ? THREE_DIR : PUB;
   if (root === THREE_DIR) p = p.slice('/vendor/three'.length);
   const file = path.join(root, path.normalize(p));
