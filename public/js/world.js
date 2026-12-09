@@ -10,6 +10,7 @@ const REGION_COLORS = { pampa: '#bfd98e', nea: '#98d088', noa: '#e2c693', cuyo: 
 const COLD = '#d3dccf', SNOW = '#f5f5f2';
 const ZONE_COLORS = [null, '#ece6db', '#d6cec2'];
 
+const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.85, ...extra });
 
 // ── geometrías de construcciones (cuerpo con colores propios + "acento" que toma el color del dueño)
@@ -82,20 +83,25 @@ export class World {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
     this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#efe9df');
-    this.scene.fog = new THREE.Fog('#efe9df', 180, 420);
+    this.scene.background = new THREE.Color('#f3ece1');
+    this.scene.fog = new THREE.Fog('#efe6da', 200, 520);
+    this.time = 0;
+    this.addSky();
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.3, 900);
     this.controls = new OrbitControls(this.camera, canvas);
     Object.assign(this.controls, { enableDamping: true, maxPolarAngle: Math.PI * 0.42, minDistance: 5, maxDistance: 300, screenSpacePanning: false, zoomSpeed: 1.2 });
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
 
-    this.scene.add(new THREE.HemisphereLight('#ffffff', '#d9c7ad', 0.95));
-    this.sun = new THREE.DirectionalLight('#fff4e0', 1.5);
+    this.hemi = new THREE.HemisphereLight('#eaf4ff', '#d8c3a3', 0.85);
+    this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight('#ffe9c8', 1.9);
     this.sun.castShadow = true; this.sun.shadow.mapSize.set(2048, 2048);
     Object.assign(this.sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 260 });
-    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.02; this.sun.shadow.radius = 3;
+    this.fill = new THREE.DirectionalLight('#b9d4ff', 0.35); this.scene.add(this.fill);
     this.scene.add(this.sun, this.sun.target);
 
     this.onSelect = () => {}; this.colors = {}; this.effects = [];
@@ -122,8 +128,9 @@ export class World {
     const bw = W + 30, bd = H + 30;
     const table = new THREE.Mesh(new THREE.CylinderGeometry(Math.max(bw, bd) * 0.95, Math.max(bw, bd) * 0.95, 3, 64), mat('#cfb08a'));
     table.position.y = -3.6; table.receiveShadow = true; this.scene.add(table);
-    const sea = new THREE.Mesh(new THREE.BoxGeometry(bw, 1, bd), mat('#a7d3e3', { roughness: 0.35 }));
-    sea.position.y = -0.4; sea.receiveShadow = true; this.scene.add(sea);
+    const seaBase = new THREE.Mesh(new THREE.BoxGeometry(bw, 1, bd), mat('#6fb3cf', { roughness: 0.5 }));
+    seaBase.position.y = -0.62; this.scene.add(seaBase);
+    this.sea = this.makeSea(bw, bd); this.scene.add(this.sea);
     const frameM = mat('#2b2f3a');
     for (const [w, d, x, z] of [[bw + 4, 2, 0, -bd / 2 - 1], [bw + 4, 2, 0, bd / 2 + 1], [2, bd, -bw / 2 - 1, 0], [2, bd, bw / 2 + 1, 0]]) {
       const f = new THREE.Mesh(new THREE.BoxGeometry(w, 2.2, d), frameM); f.position.set(x, -0.2, z); f.castShadow = f.receiveShadow = true; this.scene.add(f);
@@ -145,10 +152,15 @@ export class World {
       if (map.region[i] === 'patagonia' && map.lat[i] < -49) col = COLD;
       if (map.region[i] === 'andes' && map.h[i] > 1.9) col = SNOW;
       if (map.zone[i]) col = ZONE_COLORS[map.zone[i]];
-      this.baseColor[i] = new THREE.Color(col);
+      const c3 = new THREE.Color(col), j = (hash(i) - 0.5) * 0.07; // variación sutil, más natural
+      c3.offsetHSL(j * 0.25, j * 0.4, j);
+      this.baseColor[i] = c3;
       this.parcels.setColorAt(i, this.baseColor[i]);
     }
     this.scene.add(this.parcels);
+
+    this.makeTrees();
+    this.makeClouds(bw, bd);
 
     // construcciones: un par de InstancedMesh por tipo
     this.bmesh = {};
@@ -159,6 +171,7 @@ export class World {
       const mk = (parts, material) => { const im = new THREE.InstancedMesh(mergeGeometries(parts), material, this.N); im.count = 0; im.castShadow = im.receiveShadow = true; im.frustumCulled = false; this.scene.add(im); return im; };
       this.bmesh[t] = { body: mk(body, bodyMat), acc: mk(acc, accMat), cells: new Set(), dirty: false };
     }
+    this.spawn = new Map(); // parcela -> momento en que apareció (animación de "crecer")
 
     // selección y hover
     const edge = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)); edge.translate(0, 0.5, 0);
@@ -211,23 +224,108 @@ export class World {
     }
   }
 
+  // ── cielo con degradé ──
+  addSky() {
+    const geo = new THREE.SphereGeometry(700, 32, 16);
+    const m = new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      uniforms: { top: { value: new THREE.Color('#9cc7ea') }, mid: { value: new THREE.Color('#f6efe4') }, bot: { value: new THREE.Color('#e9dccb') } },
+      vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: 'uniform vec3 top; uniform vec3 mid; uniform vec3 bot; varying vec3 vP; void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(mid, top, pow(smoothstep(0.0, 0.7, h), 0.8)) : mix(mid, bot, smoothstep(0.0, -0.3, h)); gl_FragColor = vec4(c, 1.0); }',
+    });
+    this.sky = new THREE.Mesh(geo, m); this.sky.renderOrder = -10; this.sky.frustumCulled = false; this.scene.add(this.sky);
+  }
+
+  // ── mar con olas suaves (vértices animados en el shader) ──
+  makeSea(bw, bd) {
+    const geo = new THREE.PlaneGeometry(bw, bd, Math.ceil(bw / 2), Math.ceil(bd / 2)); geo.rotateX(-Math.PI / 2);
+    const m = new THREE.MeshStandardMaterial({ color: '#8ccbe2', roughness: 0.25, metalness: 0.05, flatShading: true, transparent: true, opacity: 0.93 });
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uTime = { value: 0 }; this.seaU = sh.uniforms;
+      sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\n transformed.y += sin(position.x * 0.45 + uTime * 1.3) * 0.07 + cos(position.z * 0.38 + uTime * 1.1) * 0.07;');
+    };
+    const sea = new THREE.Mesh(geo, m); sea.position.y = -0.1; sea.receiveShadow = true;
+    return sea;
+  }
+
+  // ── árboles low-poly en el campo vacío ──
+  makeTrees() {
+    const pine = mergeGeometries([part(C(0.035, 0.05, 0.22, 5), '#7a5a3c', 0, 0.11, 0), part(K(0.2, 0.42, 6), '#3f7d4e', 0, 0.38, 0), part(K(0.15, 0.3, 6), '#4c8f5a', 0, 0.58, 0)]);
+    const leafy = mergeGeometries([part(C(0.035, 0.05, 0.24, 5), '#7a5a3c', 0, 0.12, 0), part(new THREE.IcosahedronGeometry(0.22, 0), '#6aa84f', 0, 0.4, 0)]);
+    const cactus = mergeGeometries([part(C(0.06, 0.07, 0.4, 6), '#7fa36a', 0, 0.2, 0), part(C(0.035, 0.035, 0.16, 5), '#7fa36a', 0.09, 0.24, 0), part(C(0.035, 0.035, 0.12, 5), '#7fa36a', -0.08, 0.18, 0)]);
+    const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 });
+    const DENS = { nea: [0.55, 'leafy'], pampa: [0.14, 'leafy'], noa: [0.3, 'leafy'], cuyo: [0.1, 'cactus'], patagonia: [0.1, 'pine'], andes: [0.22, 'pine'] };
+    this.treeList = { pine: [], leafy: [], cactus: [] }; this.treeCells = new Set();
+    const m = this.map;
+    for (let i = 0; i < this.N; i++) {
+      if (m.zone[i]) continue;
+      let [d, kind] = DENS[m.region[i]] || [0, 'leafy'];
+      if (m.region[i] === 'andes' && m.h[i] > 2.2) continue; // nieve
+      if (m.region[i] === 'patagonia' && m.lat[i] < -50) d *= 0.5;
+      const n = hash(i * 3 + 1) < d ? (hash(i * 7 + 2) < 0.5 ? 1 : 2 + (hash(i * 11) < 0.4 ? 1 : 0)) : 0;
+      for (let k = 0; k < n; k++) this.treeList[kind].push([i, (hash(i * 13 + k) - 0.5) * 0.7, (hash(i * 17 + k) - 0.5) * 0.7, 0.7 + hash(i * 19 + k) * 0.6]);
+      if (n) this.treeCells.add(i);
+    }
+    this.trees = {};
+    for (const [kind, geo] of [['pine', pine], ['leafy', leafy], ['cactus', cactus]]) {
+      const im = new THREE.InstancedMesh(geo, material, Math.max(1, this.treeList[kind].length));
+      im.castShadow = true; im.receiveShadow = true; this.scene.add(im); this.trees[kind] = im;
+    }
+    this.layoutTrees();
+  }
+  layoutTrees() {
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    for (const [kind, list] of Object.entries(this.treeList)) {
+      const im = this.trees[kind]; let k = 0;
+      for (const [i, dx, dz, s] of list) {
+        if (this.btype[i]) continue; // si construís, los árboles se talan
+        const p = this.pos(i); p.x += dx; p.z += dz;
+        q.setFromAxisAngle(up, dx * 9); sc.setScalar(s); m4.compose(p, q, sc); im.setMatrixAt(k++, m4);
+      }
+      im.count = k; im.instanceMatrix.needsUpdate = true;
+    }
+    this.treesDirty = false;
+  }
+
+  // ── nubes que pasan y dan sombra ──
+  makeClouds(bw, bd) {
+    this.clouds = new THREE.Group(); this.cloudW = bw / 2 + 40;
+    const cm = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 1, transparent: true, opacity: 0.92 });
+    for (let k = 0; k < 28; k++) {
+      const parts = [], n = 3 + Math.floor(hash(k * 5) * 3);
+      for (let j = 0; j < n; j++) { const g = new THREE.IcosahedronGeometry(1.4 + hash(k * 9 + j) * 1.6, 0); g.translate(j * 1.8 - n, hash(k * 3 + j) * 0.8, (hash(k + j * 7) - 0.5) * 1.6); parts.push(g); }
+      const c = new THREE.Mesh(mergeGeometries(parts), cm); c.scale.y = 0.6; c.castShadow = true;
+      c.position.set((hash(k * 31) - 0.5) * this.cloudW * 2, 14 + hash(k * 37) * 8, (hash(k * 41) - 0.5) * bd);
+      c.userData.v = 0.6 + hash(k * 43) * 0.8; this.clouds.add(c);
+    }
+    this.scene.add(this.clouds);
+  }
+
   // ── estado de parcelas ──
   setPlayerColors(colors) { this.colors = colors; }
-  updateCell(i, owner, type, level, mine) {
+  updateCell(i, owner, type, level, mine, live = false) {
     const prevType = this.btype[i], prevOwner = this.owner[i];
     this.owner[i] = owner; this.btype[i] = type; this.level[i] = level;
     const col = this.baseColor[i].clone(); if (owner && this.colors[owner]) col.lerp(new THREE.Color(this.colors[owner]), 0.6);
     this.parcels.setColorAt(i, col); this.parcels.instanceColor.needsUpdate = true;
     if (prevType && this.bmesh[prevType]) { this.bmesh[prevType].cells.delete(i); this.bmesh[prevType].dirty = true; }
-    if (type) { this.bmesh[type].cells.add(i); this.bmesh[type].dirty = true; }
+    if (type) { this.bmesh[type].cells.add(i); this.bmesh[type].dirty = true; if (type !== prevType && live) this.spawn.set(i, this.time); }
+    if (!!type !== !!prevType && this.treeCells && this.treeCells.has(i)) this.treesDirty = true;
     if (mine && (owner !== prevOwner || type !== prevType)) this.coinBurst(this.pos(i));
   }
   rebuildType(t) {
     const bm = this.bmesh[t], m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), white = new THREE.Color('#f0ece4');
-    let k = 0;
+    let k = 0, animating = false;
     for (const i of bm.cells) {
       const p = this.pos(i), l = this.level[i];
       if (TALL.has(t)) sc.set(1, 1 + 0.35 * l, 1); else sc.set(1 + 0.06 * l, 1 + 0.15 * l, 1 + 0.06 * l);
+      const st = this.spawn.get(i);
+      if (st !== undefined) {
+        const a = Math.min(1, (this.time - st) / 0.7), e = a < 1 ? 1 - Math.pow(1 - a, 3) * Math.cos(a * 6) : 1;
+        sc.x *= Math.max(0.01, 0.6 + 0.4 * e); sc.z *= Math.max(0.01, 0.6 + 0.4 * e); sc.y *= Math.max(0.01, e);
+        if (a >= 1) this.spawn.delete(i); else animating = true;
+      }
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ((i * 7) % 4) * Math.PI / 2);
       m4.compose(p, q, sc);
       bm.body.setMatrixAt(k, m4); bm.acc.setMatrixAt(k, m4);
@@ -237,7 +335,7 @@ export class World {
     bm.body.count = bm.acc.count = k;
     bm.body.instanceMatrix.needsUpdate = bm.acc.instanceMatrix.needsUpdate = true;
     if (bm.acc.instanceColor) bm.acc.instanceColor.needsUpdate = true;
-    bm.dirty = false;
+    bm.dirty = animating;
   }
   recolorAll() { for (let i = 0; i < this.N; i++) if (this.owner[i]) this.updateCell(i, this.owner[i], this.btype[i], this.level[i], false); }
 
@@ -292,6 +390,10 @@ export class World {
 
   frame() {
     const dt = Math.min(this.clock.getDelta(), 0.05);
+    this.time += dt;
+    if (this.seaU) this.seaU.uTime.value = this.time;
+    if (this.clouds) for (const c of this.clouds.children) { c.position.x += c.userData.v * dt; if (c.position.x > this.cloudW) c.position.x = -this.cloudW; }
+    if (this.treesDirty) this.layoutTrees();
     if (this.focus) {
       const d = this.focus.clone().sub(this.controls.target).multiplyScalar(0.1);
       this.controls.target.add(d); this.camera.position.add(d);
@@ -309,7 +411,9 @@ export class World {
     }
     this.controls.update();
     const t = this.controls.target;
-    this.sun.position.set(t.x - 40, 90, t.z + 30); this.sun.target.position.copy(t);
+    this.sun.position.set(t.x - 45, 85, t.z + 35); this.sun.target.position.copy(t);
+    this.fill.position.set(t.x + 60, 40, t.z - 50);
+    if (this.sky) this.sky.position.copy(this.camera.position);
     if (this.bmesh) for (const [k, bm] of Object.entries(this.bmesh)) if (bm.dirty) this.rebuildType(k);
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const c = this.effects[i]; c.userData.life -= dt; c.userData.v.y -= 9 * dt;

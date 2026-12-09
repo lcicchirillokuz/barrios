@@ -16,11 +16,12 @@ const S = {
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
   players: new Map(), idx: [], history: [], agro: 1, season: 'verano', time: 0,
   sel: null, selCity: null, pendingOffer: null,
+  view: null, selCo: null, tab: 'cities', coHist: {}, googleId: null, credential: null,
 };
 
 const world = new World($('#scene'));
 window.__world = world; window.__S = S;
-world.onSelect = i => { S.sel = i; S.selCity = null; world.select(i); lastKey = ''; renderDetail(); };
+world.onSelect = i => { S.sel = i; S.selCity = null; S.view = null; S.selCo = null; world.select(i); lastKey = ''; renderDetail(); };
 
 // ── red ──
 function connect() {
@@ -31,7 +32,9 @@ function connect() {
   S.ws.onmessage = e => handle(JSON.parse(e.data));
 }
 const send = m => S.ws?.readyState === 1 && S.ws.send(JSON.stringify(m));
-const join = () => send({ t: 'join', token: S.token, name: S.name });
+const join = () => send({ t: 'join', token: S.token, credential: S.credential, name: S.name });
+setInterval(() => send({ t: 'ping' }), 25000);
+setInterval(() => { if (S.joined) fetch('/health').catch(() => {}); }, 240000); // mantiene despierto el servidor gratis mientras jugás
 
 function handle(m) {
   switch (m.t) {
@@ -42,13 +45,14 @@ function handle(m) {
     case 'toast': toast(m.text); break;
     case 'error': toast(m.text, true); break;
     case 'offer': showOffer(m); break;
+    case 'auth': authFailed(m.text); break;
   }
 }
 
 function init(m) {
-  S.you = m.you; S.token = m.token; localStorage.setItem('barrios_token', m.token);
+  S.you = m.you; S.token = m.token; S.credential = null; localStorage.setItem('barrios_token', m.token);
   if (!S.ready) {
-    S.map = m.map; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history;
+    S.map = m.map; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history; S.coHist = m.coHist || {};
     const N = m.map.c.length;
     S.owner = new Array(N).fill(null); S.btype = new Array(N).fill(null); S.level = new Array(N).fill(0); S.builtAt = new Array(N).fill(0);
     S.grid = new Int32Array(m.map.W * m.map.H).fill(-1);
@@ -63,7 +67,7 @@ function init(m) {
 
 function applyCell([i, owner, type, level, builtAt], live) {
   S.owner[i] = owner; S.btype[i] = type; S.level[i] = level; S.builtAt[i] = builtAt || 0;
-  world.updateCell(i, owner, type, level, live && owner === S.you);
+  world.updateCell(i, owner, type, level, live && owner === S.you, live);
 }
 
 let lastColors = '';
@@ -71,6 +75,7 @@ function applyState(m) {
   S.players = new Map(m.players.map(p => [p.id, p]));
   S.idx = m.idx; S.agro = m.agro; S.season = m.season; S.time = m.time;
   if (S.history.length) m.idx.forEach((v, k) => { const h = S.history[k]; h.push(v); if (h.length > 180) h.shift(); });
+  if (S.ready && m.time % 2 === 0) for (const p of m.players) { const h = S.coHist[p.id] || (S.coHist[p.id] = []); h.push(p.price); if (h.length > 180) h.shift(); }
   const colors = Object.fromEntries(m.players.map(p => [p.id, p.color])), ck = JSON.stringify(colors);
   world.setPlayerColors(colors); if (ck !== lastColors && S.ready) { lastColors = ck; world.recolorAll(); }
   const me = S.players.get(S.you);
@@ -127,22 +132,37 @@ function renderPlayers() {
     </li>`).join('');
 }
 
+const coChange = id => { const h = S.coHist[id]; if (!h || h.length < 2) return 0; const a = h[Math.max(0, h.length - 30)]; return (h[h.length - 1] - a) / a; };
 function renderTicker() {
   const el = $('#ticker');
+  const coKey = [...S.players.keys()].join();
+  if (el.dataset.co !== coKey) { el.innerHTML = ''; el.dataset.co = coKey; }
   if (!el.children.length) {
+    for (const p of S.players.values()) {
+      const d = document.createElement('div'); d.className = 'tick co'; d.dataset.co = p.id;
+      d.innerHTML = `<span class="sw" style="background:${p.color}"></span>${esc(p.name)}<span class="chg"></span>`;
+      d.onclick = () => openCo(p.id); el.appendChild(d);
+    }
     const order = S.cities.map((c, k) => k).sort((a, b) => S.cities[b].w - S.cities[a].w);
-    el.innerHTML = order.map(k => `<div class="tick" data-k="${k}">${S.cities[k].tur ? '<span class="sw tur"></span>' : '<span class="sw"></span>'}${esc(S.cities[k].name)}<span class="chg"></span></div>`).join('');
-    el.querySelectorAll('.tick').forEach(t => t.onclick = () => openCity(+t.dataset.k));
+    el.insertAdjacentHTML('beforeend', order.map(k => `<div class="tick" data-k="${k}">${S.cities[k].tur ? '<span class="sw tur"></span>' : '<span class="sw"></span>'}${esc(S.cities[k].name)}<span class="chg"></span></div>`).join(''));
+    el.querySelectorAll('.tick[data-k]').forEach(t => t.onclick = () => openCity(+t.dataset.k));
   }
   for (const t of el.children) {
+    if (t.dataset.co) {
+      const p = S.players.get(t.dataset.co), c = coChange(t.dataset.co), s = t.querySelector('.chg'); if (!p) continue;
+      s.textContent = `${fmt2(p.price)} ${c >= 0 ? '▲' : '▼'}${(Math.abs(c) * 100).toFixed(1)}%`; s.className = 'chg ' + (c >= 0 ? 'up' : 'down');
+      t.classList.toggle('sel', S.selCo === t.dataset.co); continue;
+    }
     const k = +t.dataset.k, c = change(k), s = t.querySelector('.chg');
     s.textContent = `${S.idx[k].toFixed(2)} ${c >= 0 ? '▲' : '▼'}${(Math.abs(c) * 100).toFixed(1)}%`;
     s.className = 'chg ' + (c >= 0 ? 'up' : 'down');
     t.classList.toggle('sel', S.selCity === k);
   }
 }
+function openCo(id) { S.selCo = id; S.view = 'bolsa'; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); }
+function openBolsa() { S.view = 'bolsa'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); }
 function openCity(k) {
-  S.selCity = k; S.sel = null; world.select(null); lastKey = '';
+  S.selCity = k; S.sel = null; S.view = null; S.selCo = null; world.select(null); lastKey = '';
   const ct = S.cities[k]; world.jumpTo(ct.c - S.map.W / 2 + 0.5, ct.r - S.map.H / 2 + 0.5);
   renderDetail();
 }
@@ -150,12 +170,13 @@ function openCity(k) {
 let lastKey = '';
 function renderDetail() {
   const el = $('#detail'), me = S.players.get(S.you);
-  if (!me || (S.sel === null && S.selCity === null)) { el.classList.add('hidden'); lastKey = ''; return; }
+  if (!me || (S.sel === null && S.selCity === null && !S.view)) { el.classList.add('hidden'); lastKey = ''; return; }
   el.classList.remove('hidden');
   const key = detailKey(me);
   const typing = el.contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON';
   if (key === lastKey || typing) return updateLive(me);
   lastKey = key;
+  if (S.view === 'bolsa') return S.selCo ? renderCo(el, me) : renderBolsa(el, me);
   if (S.selCity !== null) return renderCity(el, me);
 
   const i = S.sel, t = S.btype[i], owner = S.owner[i] && S.players.get(S.owner[i]), mine = S.owner[i] === S.you;
@@ -201,6 +222,12 @@ function renderDetail() {
 }
 
 function detailKey(me) {
+  if (S.view === 'bolsa') {
+    if (!S.selCo) return ['b', S.tab, [...S.players.keys()].join(), JSON.stringify(me.shares), JSON.stringify(me.stocks)].join('|');
+    const p = S.players.get(S.selCo); if (!p) return 'gone';
+    const have = (me.stocks || {})[S.selCo] || 0;
+    return ['co', S.selCo, have, p.float, p.name, ...[1, 10, 50].map(n => me.money >= p.price * n)].join('|');
+  }
   if (S.selCity !== null) { const p = S.cfg.shareBase * S.idx[S.selCity], have = me.shares[S.selCity] || 0; return ['c', S.selCity, have, ...[1, 10, 100].map(n => me.money >= p * n)].join('|'); }
   const i = S.sel, v = value(i);
   const costs = [v, S.btype[i] ? upgradeCost(i) : 0, ...Object.keys(S.B).map(b => buildCost(i, b))];
@@ -208,6 +235,19 @@ function detailKey(me) {
 }
 function updateLive(me) {
   const el = $('#detail'), set = (k, t) => { const n = el.querySelector(`[data-live=${k}]`); if (n) n.textContent = t; };
+  if (S.view === 'bolsa') {
+    if (!S.selCo) {
+      el.querySelectorAll('tr[data-row]').forEach(tr => {
+        const [kind, id] = tr.dataset.row.split(':'), [pc, ch] = rowVals(kind, id);
+        tr.children[1].textContent = pc; tr.children[2].textContent = ch.t; tr.children[2].className = 'chg ' + ch.c;
+      });
+      return;
+    }
+    const p = S.players.get(S.selCo); if (!p) return; const c = coChange(S.selCo), have = (me.stocks || {})[S.selCo] || 0;
+    set('price', fmt2(p.price)); set('chg', `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`); set('hold', fmt(have * p.price));
+    set('div', fmt2(Math.max(0, p.income - (p.online ? 1 : 0)) * S.cfg.coDividend * have / S.cfg.coShares) + '/s');
+    const sp = $('#spark'); if (sp) drawSpark(sp, S.coHist[S.selCo]); return;
+  }
   if (S.selCity !== null) {
     const k = S.selCity, p = S.cfg.shareBase * S.idx[k], c = change(k);
     set('price', fmt2(p)); set('hold', fmt((me.shares[k] || 0) * p)); set('chg', `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`);
@@ -220,12 +260,12 @@ function renderCity(el, me) {
   const k = S.selCity, ct = S.cities[k], p = S.cfg.shareBase * S.idx[k], have = me.shares[k] || 0, c = change(k);
   el.innerHTML = `
     <div class="detail-title">${esc(ct.name)}</div>
-    <div class="detail-sub">${ct.cells} parcelas urbanas${ct.tur ? ` · turística (temporada alta en ${ct.season})` : ''}<br>Comprar cuotas sube el índice; vender lo baja.</div>
+    <div class="detail-sub">${ct.cells} parcelas urbanas${ct.tur ? ` · turística (temporada alta en ${ct.season})` : ''}<br>Comprar acciones sube el índice; vender lo baja.</div>
     <canvas class="spark" id="spark" width="560" height="140"></canvas>
     <div class="stats">
-      <div class="stat"><b data-live="price">${fmt2(p)}</b><span>Precio cuota</span></div>
+      <div class="stat"><b data-live="price">${fmt2(p)}</b><span>Precio acción</span></div>
       <div class="stat"><b data-live="chg" class="chg ${c >= 0 ? 'up' : 'down'}">${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%</b><span>Último minuto</span></div>
-      <div class="stat"><b>${have}</b><span>Tus cuotas</span></div>
+      <div class="stat"><b>${have}</b><span>Tus acciones</span></div>
       <div class="stat"><b data-live="hold">${fmt(have * p)}</b><span>Tu posición</span></div>
     </div>
     <div class="actions">
@@ -236,6 +276,57 @@ function renderCity(el, me) {
   el.querySelectorAll('[data-q]').forEach(b => b.onclick = () => send({ t: 'fund', city: k, qty: +b.dataset.q }));
   drawSpark($('#spark'), S.history[k]);
 }
+// ── bolsa de valores ──
+function rowVals(kind, id) {
+  if (kind === 'c') { const k = +id, c = change(k); return [fmt2(S.cfg.shareBase * S.idx[k]), { t: `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`, c: c >= 0 ? 'up' : 'down' }]; }
+  const p = S.players.get(id), c = coChange(id); return [fmt2(p ? p.price : 0), { t: `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`, c: c >= 0 ? 'up' : 'down' }];
+}
+function renderBolsa(el, me) {
+  const tab = S.tab;
+  let rows = '';
+  if (tab === 'cities') {
+    const order = S.cities.map((c, k) => k).sort((a, b) => S.idx[b] - S.idx[a]);
+    rows = order.map(k => { const [pc, ch] = rowVals('c', k), have = me.shares[k] || 0;
+      return `<tr data-row="c:${k}"><td><span class="nm">${S.cities[k].tur ? '🏖️' : '🏙️'} ${esc(S.cities[k].name)}</span>${have ? `<span class="own">tenés ${have}</span>` : ''}</td><td>${pc}</td><td class="chg ${ch.c}">${ch.t}</td></tr>`; }).join('');
+  } else {
+    const list = [...S.players.values()].sort((a, b) => b.price - a.price);
+    rows = list.map(p => { const [pc, ch] = rowVals('p', p.id), have = (me.stocks || {})[p.id] || 0;
+      return `<tr data-row="p:${p.id}"><td><span class="nm"><span class="pawn" style="background:${p.color}"></span>${esc(p.name)}${p.id === S.you ? ' (vos)' : ''}</span>${have ? `<span class="own">tenés ${have}</span>` : ''}</td><td>${pc}</td><td class="chg ${ch.c}">${ch.t}</td></tr>`; }).join('');
+  }
+  el.innerHTML = `
+    <div class="detail-title">📈 Bolsa de valores</div>
+    <div class="detail-sub">${tab === 'cities' ? 'Acciones de cada ciudad: suben cuando los jugadores compran, construyen e invierten ahí; bajan con ventas, fábricas y malas noticias.' : 'Cada inmobiliaria cotiza 1.000 acciones. Su precio sigue su patrimonio y su renta: cada decisión de su dueño la mueve. Los accionistas cobran dividendos.'}</div>
+    <div class="tabs"><button data-tab="cities" class="${tab === 'cities' ? 'on' : ''}">Ciudades</button><button data-tab="cos" class="${tab === 'cos' ? 'on' : ''}">Inmobiliarias</button></div>
+    <table class="mkt"><tbody>${rows}</tbody></table>`;
+  el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; lastKey = ''; renderDetail(); });
+  el.querySelectorAll('tr[data-row]').forEach(tr => tr.onclick = () => { const [kind, id] = tr.dataset.row.split(':'); kind === 'c' ? openCity(+id) : openCo(id); });
+}
+function renderCo(el, me) {
+  const id = S.selCo, p = S.players.get(id); if (!p) { S.selCo = null; return renderBolsa(el, me); }
+  const have = (me.stocks || {})[id] || 0, c = coChange(id), mine = id === S.you, left = S.cfg.coShares - 100 - p.float;
+  const divs = Math.max(0, p.income - (p.online ? 1 : 0)) * S.cfg.coDividend * have / S.cfg.coShares;
+  el.innerHTML = `
+    <span class="back" id="backB">← Bolsa</span>
+    <div class="detail-title"><span class="pawn" style="background:${p.color};display:inline-block"></span> ${esc(p.name)}</div>
+    <div class="detail-sub">${p.parcels} parcelas · patrimonio ${fmt(p.worth)} · ${p.float} de ${S.cfg.coShares} acciones en manos de otros</div>
+    <canvas class="spark" id="spark" width="560" height="140"></canvas>
+    <div class="stats">
+      <div class="stat"><b data-live="price">${fmt2(p.price)}</b><span>Precio acción</span></div>
+      <div class="stat"><b data-live="chg" class="chg ${c >= 0 ? 'up' : 'down'}">${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%</b><span>Último minuto</span></div>
+      ${mine ? '' : `<div class="stat"><b>${have}</b><span>Tus acciones</span></div><div class="stat"><b data-live="hold">${fmt(have * p.price)}</b><span>Tu posición</span></div>
+      <div class="stat wide"><b data-live="div">${fmt2(divs)}/s</b><span>Tus dividendos (el ${Math.round(S.cfg.coDividend * 100)}% de su renta, proporcional)</span></div>`}
+    </div>
+    <div class="actions">${mine ? '<div class="trait">Es tu inmobiliaria: su acción sube si construís, comprás y hacés crecer tu renta, y si otros jugadores compran tus acciones.</div>' : `
+      <div class="row">${[1, 10, 50].map(n => `<button class="btn" data-s="${n}" ${me.money < p.price * n || have + n > S.cfg.coMax || n > left ? 'disabled' : ''}>+${n}</button>`).join('')}</div>
+      <div class="row">${[1, 10, 50].map(n => `<button class="btn danger" data-s="-${n}" ${have < n ? 'disabled' : ''}>−${n}</button>`).join('')}</div>
+      ${have ? `<button class="btn danger" data-s="-${have}">Vender todo</button>` : ''}
+      <div class="hint">Comprar sube el precio, vender lo baja. Máximo ${S.cfg.coMax} acciones por inmobiliaria.</div>`}
+    </div>`;
+  $('#backB').onclick = openBolsa;
+  el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => send({ t: 'stock', co: id, qty: +b.dataset.s }));
+  drawSpark($('#spark'), S.coHist[id]);
+}
+
 function drawSpark(cv, h) {
   const g = cv.getContext('2d'), W = cv.width, H = cv.height; g.clearRect(0, 0, W, H);
   if (!h || h.length < 2) return;
@@ -307,16 +398,40 @@ function showOffer(m) {
 $('#offerYes').onclick = () => { send({ t: 'reply', offerId: S.pendingOffer.id, accept: true }); $('#offerModal').classList.add('hidden'); };
 $('#offerNo').onclick = () => { send({ t: 'reply', offerId: S.pendingOffer.id, accept: false }); $('#offerModal').classList.add('hidden'); };
 
-// ── entrada ──
+// ── entrada (con Google si el servidor lo pide) ──
 $('#nameInput').value = S.name;
 function doJoin() {
-  S.name = $('#nameInput').value.trim() || 'Inmobiliaria ' + Math.floor(Math.random() * 900 + 100);
-  localStorage.setItem('barrios_name', S.name);
+  S.name = $('#nameInput').value.trim() || S.name || '';
+  if (S.name) localStorage.setItem('barrios_name', S.name);
   S.joined = true; $('#joinStatus').textContent = 'Cargando Argentina…'; join();
 }
+function authFailed(text) {
+  S.joined = false; S.token = null; S.credential = null; localStorage.removeItem('barrios_token');
+  $('#join').classList.remove('hidden'); $('#hud').classList.add('hidden');
+  $('#joinStatus').textContent = text || '';
+  if (S.googleId) { $('#googleBox').classList.remove('hidden'); $('#joinBtn').classList.add('hidden'); }
+}
+function setupGoogle(clientId) {
+  S.googleId = clientId;
+  $('#googleBox').classList.remove('hidden'); $('#joinBtn').classList.add('hidden');
+  const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
+  sc.onload = () => {
+    google.accounts.id.initialize({ client_id: clientId, callback: r => { S.credential = r.credential; doJoin(); } });
+    google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_black', size: 'large', shape: 'pill', text: 'continue_with', locale: 'es' });
+  };
+  document.head.appendChild(sc);
+}
+fetch('/config').then(r => r.json()).then(cfg => {
+  if (cfg.googleClientId) {
+    setupGoogle(cfg.googleClientId);
+    if (S.token) { $('#joinStatus').textContent = 'Retomando tu sesión…'; doJoin(); } // ya entraste antes en este navegador
+  }
+}).catch(() => {});
+$('#logoutBtn').onclick = () => { localStorage.removeItem('barrios_token'); try { google.accounts.id.disableAutoSelect(); } catch {} location.reload(); };
+$('#bolsaBtn').onclick = () => (S.view === 'bolsa' ? (S.view = null, S.selCo = null, lastKey = '', renderDetail()) : openBolsa());
 $('#joinBtn').onclick = doJoin;
 $('#nameInput').addEventListener('keydown', e => e.key === 'Enter' && doJoin());
-addEventListener('keydown', e => { if (e.key === 'Escape') { S.sel = S.selCity = null; world.select(null); renderDetail(); } });
+addEventListener('keydown', e => { if (e.key === 'Escape') { S.sel = S.selCity = S.selCo = S.view = null; world.select(null); renderDetail(); } });
 $('#myBtn').onclick = () => { // saltar a una parcela tuya
   const mine = []; for (let i = 0; i < S.owner.length; i++) if (S.owner[i] === S.you) mine.push(i);
   if (!mine.length) return toast('Todavía no tenés parcelas');

@@ -1,4 +1,4 @@
-# BARRIOS · Bienes raíces argentinos (v0.2)
+# BARRIOS · Bienes raíces argentinos (v0.3)
 
 Juego online en 3D low-poly: cada jugador es dueño de una inmobiliaria y **toda Argentina está en venta**, dividida en unas **9.000 parcelas cuadradas** (contorno real del país, con Malvinas).
 Hecho solo con **JavaScript, HTML, CSS y Three.js** (el servidor también es JavaScript, con Node.js).
@@ -18,6 +18,12 @@ La partida se guarda sola en `data/partida.json` cada 15 segundos y al cerrar co
 ### Jugar con amigos
 - **Mismo wifi:** con `npm start` corriendo, escribí `ipconfig` en otra consola, copiá la "Dirección IPv4" y tus amigos abren `http://ESA-IP:3000`. Si Windows pregunta por el firewall, permití Node.
 - **Por internet:** subí la carpeta a GitHub y creá un "Web Service" gratis en https://render.com (build `npm install`, start `npm start`). Todos entran al link que te da Render.
+
+## Novedades v0.3
+- **Gráficos:** cielo con degradé, mar animado con olas, árboles low-poly según la región (selva en el NEA, pinos en la cordillera, cactus en Cuyo) que se talan al construir, nubes que pasan y dan sombra, construcciones que "crecen" al aparecer y mejor iluminación.
+- **Bolsa de valores (botón 📈 Bolsa):** acciones de cada ciudad y **cada inmobiliaria cotiza 1.000 acciones**. El precio sigue el patrimonio y la renta del dueño, así que cada decisión lo mueve; comprar sube el precio y vender lo baja. Los accionistas cobran dividendos (12% de la renta, proporcional). Máximo 400 acciones de una misma inmobiliaria.
+- **Inicio de sesión con Google:** en el servidor online hace falta entrar con Google; tu inmobiliaria queda atada a tu cuenta. En tu compu podés jugar como invitado con `ALLOW_GUESTS=1`.
+- **Guardado permanente:** si existe la variable `DATABASE_URL` (Postgres, por ejemplo Neon gratis) la partida se guarda ahí cada 20 s y al apagarse; si no, en `data/partida.json`.
 
 ## Cómo se juega
 - Ganás **$1 por segundo** mientras estás conectado. Arrancás con $300. Todas las parcelas empiezan vacías.
@@ -44,7 +50,8 @@ La partida se guarda sola en `data/partida.json` cada 15 segundos y al cerrar co
 **Controles:** arrastrar = mover · clic derecho = girar · rueda = zoom · WASD/flechas · clic en el minimapa para viajar · Esc para cerrar el panel.
 
 ## Archivos
-- `server.js` – servidor web + WebSocket + guardado
+- `server.js` – servidor web + WebSocket + login con Google
+- `storage.js` – guardado en Postgres o en archivo
 - `game.js` – reglas, economía, construcciones y mercado (el balance está arriba de todo)
 - `map.js` + `argentina.json` – genera la grilla de Argentina y las ciudades (con `LAT_STEP` cambiás el tamaño de parcela)
 - `public/js/world.js` – mundo 3D · `public/js/main.js` – conexión e interfaz

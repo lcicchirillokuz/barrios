@@ -27,6 +27,14 @@ const BUILDINGS = {
 };
 const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
 
+// Bolsa: cada inmobiliaria cotiza 1000 acciones. Su precio sale de sus activos y su renta,
+// más la presión de compra/venta de los demás jugadores.
+const CO_SHARES = 1000;
+const CO_PE = 120;              // la renta por segundo × 120 se suma al valor de la empresa
+const CO_IMPACT = 0.0012;       // cada acción comprada sube el "humor" del mercado 0,12%
+const CO_DIVIDEND = 0.12;       // los accionistas cobran el 12% de la renta (proporcional), lo paga el banco
+const CO_MAX_PER_PLAYER = 400;  // nadie puede tener más del 40% de otra inmobiliaria
+
 const PALETTE = ['#e63946', '#2a9d8f', '#f4a261', '#457b9d', '#9b5de5', '#ef476f', '#06d6a0', '#ffb703', '#3a86ff', '#8d6e63', '#1d3557', '#ff006e'];
 
 const NEWS_CITY_UP = ['Llega una automotriz a {c}', 'Nuevo aeropuerto internacional en {c}', '{c} es elegida capital del turismo', 'Boom de startups en {c}', 'Inauguran un megaparque en {c}', 'Bajan impuestos municipales en {c}'];
@@ -47,6 +55,9 @@ class Game {
     this.idx = cities.map(() => 1);
     this.boost = cities.map(() => 0);
     this.history = cities.map(() => [1]);
+    this.coHist = new Map();      // playerId -> historial del precio de su acción
+    this.prem = new Map();        // playerId -> prima de mercado (presión de compra/venta)
+    this.byGoogle = new Map();    // google sub -> playerId
     this.agro = 1;                // clima nacional para campos
     this.players = new Map(); this.byToken = new Map();
     this.owned = new Map();       // playerId -> Set(cellIndex)
@@ -106,10 +117,22 @@ class Game {
     for (const i of this.ownedBy(pl.id)) inc += this.income(i);
     return inc;
   }
-  worth(pl) {
+  propIncome(pl) { let inc = 0; for (const i of this.ownedBy(pl.id)) inc += this.income(i); return inc; }
+  assets(pl) {
     let w = pl.money;
     for (const i of this.ownedBy(pl.id)) w += this.value(i) * SELL_RATIO;
     for (const [k, n] of Object.entries(pl.shares)) w += n * SHARE_BASE * this.idx[k];
+    return w;
+  }
+  coPrice(id) {
+    const pl = this.players.get(id); if (!pl) return 0;
+    const base = (this.assets(pl) + CO_PE * this.propIncome(pl)) / CO_SHARES;
+    return Math.max(0.5, base * (1 + (this.prem.get(id) || 0)));
+  }
+  float(id) { let n = 0; for (const p of this.players.values()) n += (p.stocks && p.stocks[id]) || 0; return n; }
+  worth(pl) {
+    let w = this.assets(pl);
+    for (const [id, n] of Object.entries(pl.stocks || {})) w += n * this.coPrice(id);
     return w;
   }
   ownedBy(id) { let s = this.owned.get(id); if (!s) this.owned.set(id, s = new Set()); return s; }
@@ -122,17 +145,26 @@ class Game {
   cityBumpFor(i, base) { const z = this.map.cells[i].zone; return base * (z === 2 ? 1 : z === 1 ? 0.6 : 0.2) / Math.sqrt(this.map.cities[this.map.cells[i].city].w); }
 
   // ── jugadores ──
-  join(token, name) {
-    name = String(name || '').trim().slice(0, 18) || 'Anónimo';
-    let id = token && this.byToken.get(token);
-    if (id && this.players.has(id)) { const pl = this.players.get(id); pl.online = true; pl.name = name; return pl; }
-    id = 'p' + (this.seq++);
-    token = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    const pl = { id, token, name, color: PALETTE[this.players.size % PALETTE.length], money: START_MONEY, shares: {}, online: true };
+  newToken() { return require('crypto').randomBytes(18).toString('base64url'); }
+  resume(token) { const id = token && this.byToken.get(String(token)); return (id && this.players.get(id)) || null; }
+  createPlayer(name, extra = {}) {
+    name = String(name || '').trim().slice(0, 18) || 'Inmobiliaria ' + (this.seq + 100);
+    const id = 'p' + (this.seq++), token = this.newToken();
+    const pl = { id, token, name, color: PALETTE[this.players.size % PALETTE.length], money: START_MONEY, shares: {}, stocks: {}, online: true, ...extra };
     this.players.set(id, pl); this.byToken.set(token, id);
-    this.toast(`${name} abrió su inmobiliaria`);
+    this.coHist.set(id, []);
+    this.toast(`${name} abrió su inmobiliaria y empezó a cotizar en la bolsa`);
     return pl;
   }
+  joinGuest(name) { return this.createPlayer(name); }
+  joinGoogle(sub, name) {
+    const id = this.byGoogle.get(sub);
+    if (id && this.players.has(id)) return this.players.get(id);
+    const pl = this.createPlayer(name, { google: sub });
+    this.byGoogle.set(sub, pl.id);
+    return pl;
+  }
+  rename(pl, name) { name = String(name || '').trim().slice(0, 18); if (!name) return 'Nombre inválido'; pl.name = name; return null; }
   leave(id) { const pl = this.players.get(id); if (pl) pl.online = false; }
   toast(text, to = null) { this.events.push({ t: 'toast', text, to }); }
   where(i) { const cell = this.map.cells[i]; const city = this.map.cities[cell.city].name; return cell.zone === 2 ? `el centro de ${city}` : cell.zone === 1 ? city : `el campo cerca de ${city}`; }
@@ -187,6 +219,32 @@ class Game {
     return null;
   }
 
+  // ── bolsa: comprar/vender acciones de otra inmobiliaria ──
+  trade(pl, co, qty) {
+    const target = this.players.get(co);
+    if (!target) return 'Esa inmobiliaria no existe';
+    if (target.id === pl.id) return 'No podés operar acciones de tu propia inmobiliaria';
+    qty = Math.trunc(qty); if (!qty || Math.abs(qty) > CO_SHARES) return 'Cantidad inválida';
+    pl.stocks = pl.stocks || {};
+    const have = pl.stocks[co] || 0, price = this.coPrice(co);
+    const prem = this.prem.get(co) || 0;
+    if (qty > 0) {
+      if (have + qty > CO_MAX_PER_PLAYER) return `Máximo ${CO_MAX_PER_PLAYER} acciones por inmobiliaria`;
+      if (this.float(co) + qty > CO_SHARES - 100) return 'No quedan acciones disponibles';
+      const cost = price * qty * (1 + CO_IMPACT * qty / 2);
+      if (pl.money < cost) return 'No te alcanza la plata';
+      pl.money -= cost; pl.stocks[co] = have + qty;
+    } else {
+      if (have < -qty) return 'No tenés tantas acciones';
+      const got = price * -qty * (1 + CO_IMPACT * qty / 2);
+      pl.money += got; pl.stocks[co] = have + qty; if (!pl.stocks[co]) delete pl.stocks[co];
+    }
+    this.prem.set(co, clamp(prem + CO_IMPACT * qty, -0.6, 2));
+    if (Math.abs(qty) >= 50) this.toast(`${pl.name} ${qty > 0 ? 'compró' : 'vendió'} ${Math.abs(qty)} acciones de ${target.name}`);
+    if (qty > 0) this.toast(`${pl.name} invirtió en tu inmobiliaria (${qty} acciones)`, target.id);
+    return null;
+  }
+
   // ── ofertas entre jugadores ──
   offer(pl, { to, cell, price, kind }) {
     const target = this.players.get(to); price = Math.round(Number(price));
@@ -218,7 +276,18 @@ class Game {
   tick() {
     this.time++;
     const prevSeason = this.season();
-    for (const pl of this.players.values()) pl.money += this.playerIncome(pl);
+    const incs = new Map();
+    for (const pl of this.players.values()) { const inc = this.playerIncome(pl); incs.set(pl.id, inc); pl.money += inc; }
+    // dividendos: los accionistas cobran parte de la renta de las inmobiliarias en las que invirtieron
+    for (const pl of this.players.values()) for (const [co, n] of Object.entries(pl.stocks || {})) {
+      const owner = this.players.get(co); if (!owner) continue;
+      pl.money += (incs.get(co) - (owner.online ? BASE_INCOME : 0)) * CO_DIVIDEND * n / CO_SHARES;
+    }
+    for (const [id, p] of this.prem) this.prem.set(id, p * 0.992);
+    if (this.time % 2 === 0) for (const id of this.players.keys()) {
+      let h = this.coHist.get(id); if (!h) this.coHist.set(id, h = []);
+      h.push(Math.round(this.coPrice(id) * 100) / 100); if (h.length > 180) h.shift();
+    }
 
     // mercado por ciudad: el "valor justo" sube con la demanda de los jugadores
     const { cities } = this.map, ownedU = cities.map(() => 0), built = cities.map(() => 0), holders = cities.map(() => 0);
@@ -266,14 +335,15 @@ class Game {
     return {
       t: 'init', you: pl.id, token: pl.token,
       map: { W, H, c: cells.map(x => x.c), r: cells.map(x => x.r), city: cells.map(x => x.city), zone: cells.map(x => x.zone), region: cells.map(x => x.region), h: cells.map(x => x.h), lat: cells.map(x => Math.round(x.lat * 100) / 100) },
-      cities, buildings: BUILDINGS, cfg: { maxLevel: MAX_LEVEL, sellRatio: SELL_RATIO, shareBase: SHARE_BASE, landPrice: LAND_PRICE, zones: ZONE_NAMES, seasonSeconds: SEASON_SECONDS },
-      history: this.history, owned, ...this.snapshot(),
+      cities, buildings: BUILDINGS, cfg: { coShares: CO_SHARES, coMax: CO_MAX_PER_PLAYER, coImpact: CO_IMPACT, coDividend: CO_DIVIDEND, maxLevel: MAX_LEVEL, sellRatio: SELL_RATIO, shareBase: SHARE_BASE, landPrice: LAND_PRICE, zones: ZONE_NAMES, seasonSeconds: SEASON_SECONDS },
+      history: this.history, coHist: Object.fromEntries(this.coHist), owned, ...this.snapshot(),
     };
   }
   snapshot() {
     const players = [...this.players.values()].map(pl => ({
       id: pl.id, name: pl.name, color: pl.color, online: pl.online, money: r2(pl.money),
-      income: r2(this.playerIncome(pl)), worth: Math.round(this.worth(pl)), shares: pl.shares, parcels: this.ownedBy(pl.id).size,
+      income: r2(this.playerIncome(pl)), worth: Math.round(this.worth(pl)), shares: pl.shares, stocks: pl.stocks || {}, parcels: this.ownedBy(pl.id).size,
+      price: r2(this.coPrice(pl.id)), float: this.float(pl.id),
     }));
     return { players, idx: this.idx.map(v => Math.round(v * 10000) / 10000), agro: r2(this.agro), season: this.season(), time: this.time };
   }
@@ -281,12 +351,18 @@ class Game {
   // ── guardar / cargar partida ──
   save() {
     const cells = []; for (let i = 0; i < this.N; i++) if (this.owner[i] || this.btype[i]) cells.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
-    return { v: 2, N: this.N, seq: this.seq, time: this.time, agro: this.agro, idx: this.idx, boost: this.boost, players: [...this.players.values()].map(p => ({ ...p, online: false })), cells };
+    return { v: 3, N: this.N, seq: this.seq, time: this.time, agro: this.agro, idx: this.idx, boost: this.boost, history: this.history, prem: Object.fromEntries(this.prem), coHist: Object.fromEntries(this.coHist), players: [...this.players.values()].map(p => ({ ...p, online: false })), cells };
   }
   load(s) {
-    if (s.v !== 2 || s.N !== this.N) { console.log('Partida guardada incompatible con este mapa: empiezo de cero.'); return; }
+    if (![2, 3].includes(s.v) || s.N !== this.N) { console.log('Partida guardada incompatible con este mapa: empiezo de cero.'); return; }
     this.seq = s.seq; this.time = s.time; this.agro = s.agro; this.idx = s.idx; this.boost = s.boost;
-    for (const p of s.players) { this.players.set(p.id, p); this.byToken.set(p.token, p.id); }
+    if (s.history && s.history.length === this.history.length) this.history = s.history;
+    for (const [id, v] of Object.entries(s.prem || {})) this.prem.set(id, v);
+    for (const [id, h] of Object.entries(s.coHist || {})) this.coHist.set(id, h);
+    for (const p of s.players) {
+      p.stocks = p.stocks || {}; this.players.set(p.id, p); this.byToken.set(p.token, p.id);
+      if (p.google) this.byGoogle.set(p.google, p.id);
+    }
     for (const [i, o, t, l, b] of s.cells) { this.setOwner(i, o); this.btype[i] = t; this.level[i] = l; this.builtAt[i] = b; }
     this.changed.clear();
     console.log(`Partida cargada: ${this.players.size} jugadores, ${s.cells.length} parcelas con dueño.`);

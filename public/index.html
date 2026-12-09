@@ -21,8 +21,9 @@
   <div id="join" class="overlay">
     <div class="card join-card">
       <div class="logo">BARRIOS<span>bienes raíces argentinos</span></div>
-      <p>Abrí tu inmobiliaria. Toda Argentina está en venta, parcela por parcela. Ganás <b>$1 por segundo</b> mientras jugás: comprá, construí campos, casas, bares, fábricas, edificios, oficinas, hoteles y viñedos, y especulá con las ciudades. Lo que hacen todos mueve el mercado.</p>
+      <p>Abrí tu inmobiliaria. Toda Argentina está en venta, parcela por parcela. Ganás <b>$1 por segundo</b> mientras jugás: comprá, construí y especulá en la <b>bolsa</b> con ciudades y con las inmobiliarias de tus amigos. Lo que hacen todos mueve el mercado.</p>
       <input id="nameInput" maxlength="18" placeholder="Nombre de tu inmobiliaria" autocomplete="off" />
+      <div id="googleBox" class="google-box hidden"><div id="gbtn"></div><small>Tu progreso queda guardado en tu cuenta de Google.</small></div>
       <button id="joinBtn" class="btn primary big">Entrar a la ciudad</button>
       <small id="joinStatus"></small>
     </div>
@@ -38,16 +39,18 @@
       </div>
       <div class="top-right">
         <span id="season" class="season"></span>
+        <button id="bolsaBtn" class="btn slim">📈 Bolsa</button>
         <button id="myBtn" class="btn slim">Mis parcelas</button>
         <span id="connDot" class="dot on"></span>
         <span id="youName"></span>
+        <button id="logoutBtn" class="btn slim ghost" title="Cerrar sesión">Salir</button>
       </div>
     </header>
 
     <aside id="players" class="card panel left">
       <h3>Ranking</h3>
       <ol id="playerList"></ol>
-      <div class="hint">Patrimonio = efectivo + propiedades + fondos</div>
+      <div class="hint">Patrimonio = efectivo + propiedades + acciones</div>
       <div class="sep"></div>
       <canvas id="minimap"></canvas>
       <div class="hint">Clic en el mapa para viajar · arrastrá para moverte · clic derecho para girar · rueda para zoom · WASD</div>
