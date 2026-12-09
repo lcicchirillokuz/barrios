@@ -197,7 +197,6 @@ export class World {
   constructor(canvas) {
     this.canvas = canvas;
     this.scene = new THREE.Scene();
-    //this.scene.fog = new THREE.FogExp2('#e9e2d6', 0.0028);
 
     this.camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.5, 520);
     this.camera.position.set(14, 52, 58);
@@ -275,7 +274,7 @@ export class World {
     this.seaBase = new Float32Array(geo.attributes.position.array);
     const mat = new THREE.MeshStandardMaterial({ color: '#7fb5cf', roughness: 0.34, metalness: 0.08, flatShading: true });
     const sea = new THREE.Mesh(geo, mat);
-    sea.position.y = -0.05;
+    sea.position.y = -0.35;
     sea.receiveShadow = true;
     this.scene.add(sea);
   }
@@ -314,14 +313,15 @@ export class World {
 
     const geo = new THREE.BoxGeometry(CELL * 0.95, 1, CELL * 0.95);
     geo.translate(0, 0.5, 0);
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0.02 });
+    const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88, metalness: 0.02 });
     this.parcels = new THREE.InstancedMesh(geo, mat, this.N);
     this.parcels.receiveShadow = true;
     this.parcels.castShadow = true;
+    this.parcels.frustumCulled = false;
 
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), sc = new THREE.Vector3();
     for (let i = 0; i < this.N; i++) {
-      const h = map.h[i];
+      const h = Math.max(0.45, map.h[i] + 0.25);
       this.topY[i] = h;
       const wx = (map.c[i] - map.W / 2) * CELL, wz = (map.r[i] - map.H / 2) * CELL;
       m4.compose(pos.set(wx, 0, wz), q, sc.set(1, h, 1));
@@ -330,12 +330,13 @@ export class World {
       const col = new THREE.Color(REGION_COLORS[map.region[i]] || '#b9d488');
       if (map.zone[i] === 1) col.lerp(new THREE.Color('#c5beb2'), 0.55);
       if (map.zone[i] === 2) col.lerp(new THREE.Color('#9f988c'), 0.72);
-      if (map.region[i] === 'andes' && h > 1.8) col.lerp(new THREE.Color('#f8fafc'), Math.min(0.85, (h - 1.8) * 0.65));
+      if (map.region[i] === 'andes' && map.h[i] > 1.8) col.lerp(new THREE.Color('#f8fafc'), Math.min(0.85, (map.h[i] - 1.8) * 0.65));
       this.baseColor[i] = col;
       this.parcels.setColorAt(i, col);
     }
     this.parcels.instanceMatrix.needsUpdate = true;
-    this.parcels.instanceColor.needsUpdate = true;
+    if (this.parcels.instanceColor) this.parcels.instanceColor.needsUpdate = true;
+    this.parcels.computeBoundingSphere();
     this.group.add(this.parcels);
 
     // Construcciones: 4 variantes por tipo (niveles 0..3) en InstancedMesh
@@ -371,7 +372,7 @@ export class World {
   }
 
   buildTrees() {
-    this.treeCells = new Map(); // i -> 'pine' | 'cactus' | 'leaf'
+    this.treeCells = new Map();
     for (let i = 0; i < this.N; i++) {
       if (this.map.zone[i] !== 0) continue;
       const c = this.map.c[i], r = this.map.r[i], reg = this.map.region[i];
@@ -427,7 +428,7 @@ export class World {
       const tex = new THREE.CanvasTexture(cv);
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
       const wx = (ct.c - this.map.W / 2 + 0.5) * CELL, wz = (ct.r - this.map.H / 2 + 0.5) * CELL;
-      sp.position.set(wx, 2.4, wz);
+      sp.position.set(wx, 2.6, wz);
       sp.scale.set(6.2, 1.35, 1);
       this.group.add(sp);
       this.labels.push(sp);
@@ -451,7 +452,7 @@ export class World {
       if (o && this.colors[o]) col.lerp(new THREE.Color(this.colors[o]), 0.62);
       this.parcels.setColorAt(i, col);
     }
-    this.parcels.instanceColor.needsUpdate = true;
+    if (this.parcels.instanceColor) this.parcels.instanceColor.needsUpdate = true;
   }
 
   setDayPhase(phase) { this.dayPhase = phase; }
@@ -479,7 +480,6 @@ export class World {
       this.skyU.top.value.copy(top);
       this.skyU.mid.value.copy(mid);
       this.skyU.bot.value.copy(bot);
-      //this.scene.fog.color.copy(mid);
     }
   }
 
@@ -492,7 +492,7 @@ export class World {
     const col = this.baseColor[i].clone();
     if (owner && this.colors[owner]) col.lerp(new THREE.Color(this.colors[owner]), 0.62);
     this.parcels.setColorAt(i, col);
-    this.parcels.instanceColor.needsUpdate = true;
+    if (this.parcels.instanceColor) this.parcels.instanceColor.needsUpdate = true;
 
     if (prevType && this.bmesh[prevType]?.[prevLvl]) {
       this.bmesh[prevType][prevLvl].cells.delete(i);
@@ -615,16 +615,14 @@ export class World {
     if (this.bmesh) for (const [k, list] of Object.entries(this.bmesh)) for (let l = 0; l < 4; l++) if (list[l].dirty) this.rebuildType(k, l);
     if (this.treesDirty) this.rebuildTrees();
 
-    // Olas suaves en el mar
     if (this.seaGeo) {
       const pos = this.seaGeo.attributes.position.array;
       for (let i = 0; i < pos.length; i += 3) {
-        pos[i + 1] = Math.sin(this.seaBase[i] * 0.06 + this.time * 1.4) * 0.04 + Math.cos(this.seaBase[i + 2] * 0.06 + this.time * 1.1) * 0.04;
+        pos[i + 1] = Math.sin(this.seaBase[i] * 0.06 + this.time * 1.4) * 0.015 + Math.cos(this.seaBase[i + 2] * 0.06 + this.time * 1.1) * 0.015;
       }
       this.seaGeo.attributes.position.needsUpdate = true;
     }
 
-    // Nubes
     if (this.clouds) {
       for (const cg of this.clouds.children) {
         cg.position.x += cg.userData.spd * dt;
@@ -632,7 +630,6 @@ export class World {
       }
     }
 
-    // Movimiento WASD / flechas
     if (this.keys.size) {
       const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
       const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
