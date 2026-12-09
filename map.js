@@ -38,7 +38,7 @@ const CITIES = [
   { id: 'concordia', name: 'Concordia', lat: -31.39, lon: -58.02, w: 0.6 },
   { id: 'tandil', name: 'Tandil', lat: -37.32, lon: -59.13, w: 0.6, tur: true, season: 'verano' },
   { id: 'sanrafael', name: 'San Rafael', lat: -34.62, lon: -68.33, w: 0.5 },
-  { id: 'viedma', name: 'Viedma', lat: -40.81, lon: -62.99, w: 0.5 },
+  { id: 'Patagones', name: 'Viedma', lat: -40.81, lon: -62.99, w: 0.5 },
   { id: 'bariloche', name: 'Bariloche', lat: -41.13, lon: -71.31, w: 0.9, tur: true, season: 'invierno' },
   { id: 'madryn', name: 'Puerto Madryn', lat: -42.77, lon: -65.04, w: 0.7, tur: true, season: 'verano' },
   { id: 'comodoro', name: 'Comodoro Rivadavia', lat: -45.86, lon: -67.48, w: 0.8 },
