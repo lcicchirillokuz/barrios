@@ -1,437 +1,540 @@
-// Lógica autoritativa de una partida de Barrios — sin dependencia de red ni DOM
 'use strict';
+// ─────────────────────────────────────────────────────────────
+//  Lógica autoritativa de la partida (v0.3 + día/noche + álbum)
+// ─────────────────────────────────────────────────────────────
+const crypto = require('crypto');
+const { buildMap, PROVINCES } = require('./map');
 
-const fs = require('fs');
-const path = require('path');
+const CFG = {
+  startMoney: 300,
+  passiveIncome: 1,
+  maxLevel: 3,
+  sellRatio: 0.7,
+  shareBase: 25,
+  coShares: 1000,
+  coMax: 400,
+  coDividend: 0.12,
+  dayCycle: 720, // 12 min total: 0..480s día (8 min), 480..720s noche (4 min)
+  zones: ['Rural', 'Urbana', 'Céntrica'],
+  landPrice: [120, 420, 1200],
+};
 
-const DATA = JSON.parse(fs.readFileSync(path.join(__dirname, 'argentina.json'), 'utf8'));
-const PROVINCES = DATA.provinces;
-const CITIES = DATA.cities;
-const BUILDINGS = DATA.buildings;
-const CARDS = DATA.cards;
+const BUILDINGS = {
+  campo:    { name: 'Campo',    cost: 220,  inc: 5.5,  zones: [0],    trait: '+12% por cada campo tuyo pegado (máx. +48%). +30% de renta de día.' },
+  vinedo:   { name: 'Viñedo',   cost: 420,  inc: 7,    zones: [0],    regions: ['cuyo', 'noa', 'patagonia'], trait: 'Añejamiento: rinde +3% por minuto hasta ×3. Solo Cuyo, NOA o Patagonia.' },
+  casa:     { name: 'Casa',     cost: 380,  inc: 9,    zones: [1, 2], trait: 'Estable: no depende del índice de la ciudad.' },
+  bar:      { name: 'Bar',      cost: 680,  inc: 15,   zones: [1, 2], trait: '+15% por cada casa, edificio, oficina u hotel vecino. +30% de renta de noche.' },
+  fabrica:  { name: 'Fábrica',  cost: 1200, inc: 34,   zones: [0, 1], trait: 'Rinde mucho, pero baja 15% la renta de construcciones ajenas pegadas.' },
+  edificio: { name: 'Edificio', cost: 2400, inc: 58,   zones: [2],    trait: 'Solo céntrica. Valoriza la ciudad el doble al construirlo.' },
+  oficinas: { name: 'Oficinas', cost: 4200, inc: 95,   zones: [2],    trait: 'Renta × índice² de la ciudad: gana mucho en auge. +30% de renta de día.' },
+  hotel:    { name: 'Hotel',    cost: 3200, inc: 62,   zones: [1, 2], tourist: true, trait: 'Solo ciudades turísticas: ×3 en temporada alta, ×0,6 fuera. +30% de noche.' },
+};
 
-const START_CASH = 260000;
-const AUCTION_SECONDS = 32;
-const AUCTION_MIN_STEP = 1000;
-const ROUND_SECONDS = 300;        // 5 minutos por ronda
-const MAX_ROUNDS = 4;             // 4 rondas = partida completa
-const UPGRADE_MULT = 0.65;        // costo de mejora = 65% del costo de construcción * (1 + nivel)
-const SELL_RETURN = 0.72;         // al vender al banco volvés a recibir 72% del total invertido
-const RENT_PERIOD = 5;            // segundos entre acreditaciones de alquiler
-const CARD_PERIOD = 35;           // cada cuántos segundos aparece una carta evento
-const SEASON_SECONDS = 180;       // cada 3 minutos cambia verano ↔ invierno
-const DAY_CYCLE = 720;            // 12 min total: 0..480s día (8 min), 480..720s noche (4 min)
+const NEWS = [
+  { text: 'Cosecha récord en la pampa húmeda', types: ['campo'], region: 'pampa', mult: 1.45, delta: 0.08, dur: 90 },
+  { text: 'Sequía golpea al campo argentino', types: ['campo'], mult: 0.55, delta: -0.07, dur: 90 },
+  { text: 'Boom exportador de vinos argentinos', types: ['vinedo'], mult: 1.6, delta: 0.09, dur: 110 },
+  { text: 'Finde largo: récord de ocupación hotelera', types: ['hotel', 'bar'], tur: true, mult: 1.5, delta: 0.1, dur: 80 },
+  { text: 'Créditos hipotecarios impulsan la construcción', types: ['casa', 'edificio'], mult: 1.35, delta: 0.08, dur: 100 },
+  { text: 'Fiebre corporativa en los centros financieros', types: ['oficinas'], mult: 1.5, delta: 0.11, dur: 90 },
+  { text: 'Suba de tarifas industriales frena fábricas', types: ['fabrica'], mult: 0.65, delta: -0.06, dur: 85 },
+  { text: 'Noche porteña y gastronómica en auge', types: ['bar'], mult: 1.4, delta: 0.06, dur: 75 },
+];
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-}
-
-// Mapa determinista: la misma semilla genera exactamente el mismo tablero en servidor y cliente
-function generateMap(seed = 42, W = 72, H = 56) {
-  const rng = mulberry32(seed), N = W * H;
-  const cells = new Array(N), grid = new Int32Array(N).fill(-1);
-  const wNoise = Array.from({ length: H }, (_, r) => Math.sin(r * 0.21 + seed) * 2.4 + Math.cos(r * 0.08) * 3.1);
-
-  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
-    const i = r * W + c, nx = c / W, ny = r / H;
-    const west = 0.14 + Math.max(0, (ny - 0.5) * 0.16) + wNoise[r] / W;
-    let east = 0.87 - Math.pow(Math.max(0, ny - 0.15), 1.45) * 0.42 + Math.sin(r * 0.16) * 0.03;
-    if (ny > 0.30 && ny < 0.44) east -= 0.06 * Math.sin(((ny - 0.30) / 0.14) * Math.PI); // Río de la Plata
-    if (ny > 0.78) east -= (ny - 0.78) * 0.6;
-    if (nx < west || nx > east || ny < 0.03 || ny > 0.965) continue;
-
-    // provincia más cercana según sus centros geográficos en data/argentina.json
-    let prov = 0, best = 1e9;
-    for (let p = 0; p < PROVINCES.length; p++) {
-      const dx = (nx - PROVINCES[p].x) * 0.78, dy = ny - PROVINCES[p].y;
-      const d = dx * dx + dy * dy + (Math.sin(c * 0.37 + p) + Math.cos(r * 0.31 - p)) * 0.0005;
-      if (d < best) { best = d; prov = p; }
-    }
-    const border = Math.min(nx - west, east - nx, ny - 0.03, 0.965 - ny);
-    const elevation = Math.max(0.05, Math.min(1, 0.16 + Math.max(0, 0.32 - (nx - west)) * 1.9 + rng() * 0.12));
-    const river = Math.abs(nx - (0.58 + Math.sin(ny * 10) * 0.05)) < 0.014 && ny < 0.38;
-    const coast = border < 0.022 && nx > 0.55;
-    cells[i] = { i, c, r, nx, ny, province: prov, city: -1, cityDist: 99, zone: 'rural', elevation, river, coast };
-    grid[i] = i;
-  }
-
-  // ubicar las ciudades reales en la celda válida más cercana
-  const cityCells = CITIES.map((ct, idx) => {
-    let bestI = -1, bestD = 1e9;
-    for (let i = 0; i < N; i++) if (cells[i]) {
-      const d = Math.hypot(cells[i].nx - ct.x, cells[i].ny - ct.y);
-      if (d < bestD) { bestD = d; bestI = i; }
-    }
-    return { idx, i: bestI, radius: ct.radius };
-  });
-
-  // asignar zona (centro / residencial / industrial / rural) según distancia a su ciudad
-  for (let i = 0; i < N; i++) {
-    const cell = cells[i]; if (!cell) continue;
-    let bestC = -1, bestD = 99, bestR = 1;
-    for (const cc of cityCells) {
-      if (cc.i < 0) continue;
-      const d = Math.hypot(cell.c - cells[cc.i].c, cell.r - cells[cc.i].r);
-      if (d < bestD) { bestD = d; bestC = cc.idx; bestR = cc.radius; }
-    }
-    cell.city = bestC; cell.cityDist = bestD;
-    if (bestD <= bestR * 0.42) cell.zone = 'centro';
-    else if (bestD <= bestR * 0.9) cell.zone = ((cell.c * 3 + cell.r * 5) % 7 === 0) ? 'industrial' : 'residencial';
-    else if (bestD <= bestR * 1.35 && ((cell.c + cell.r) % 3 === 0)) cell.zone = 'industrial';
-    else if (cell.river || cell.coast) cell.zone = 'turistica';
-    else cell.zone = 'rural';
-    const base = CITIES[bestC]?.basePrice || 14000;
-    const zMult = { centro: 2.1, turistica: 1.55, residencial: 1.35, industrial: 1.15, rural: 0.72 }[cell.zone];
-    cell.basePrice = Math.round((base * zMult * Math.max(0.45, 1.25 - bestD * 0.045) * (0.9 + rng() * 0.22)) / 500) * 500;
-  }
-
-  return { seed, W, H, cells, grid, cityCells };
-}
+const COLORS = ['#ef476f', '#118ab2', '#06d6a0', '#f77f00', '#8338ec', '#e63946', '#2a9d8f', '#d62828', '#3a86ff', '#fb5607'];
+const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
+const FILL_TO_END = 0.85;
+const EXTRA_SECONDS = 600;
 
 class Game {
-  constructor(roomCode, seed = Math.floor(Math.random() * 899999 + 100000)) {
-    this.code = roomCode;
-    this.map = generateMap(seed);
-    const N = this.map.W * this.map.H;
-    this.owner = new Array(N).fill(null);        // playerId o null
-    this.btype = new Array(N).fill(null);        // clave en BUILDINGS o null
-    this.level = new Uint8Array(N);              // 0..3
+  constructor(saved) {
+    this.map = buildMap();
+    const N = this.map.cells.length, C = this.map.cities.length;
+    this.owner = new Array(N).fill(null);
+    this.btype = new Array(N).fill(null);
+    this.level = new Uint8Array(N);
+    this.builtAt = new Float64Array(N);
+    this.idx = new Array(C).fill(1.0);
+    this.idxVel = new Array(C).fill(0);
+    this.history = Array.from({ length: C }, () => [1.0]);
+    this.coHist = {};
     this.players = new Map();
-    this.idx = PROVINCES.map(() => 1.0);         // índice económico por provincia (0.65 .. 1.65)
-    this.idxVel = PROVINCES.map(() => 0);
-    this.active = null;                          // remate en curso
-    this.queue = [];                             // remates en espera
-    this.offers = [];                            // ofertas P2P abiertas
-    this.time = 0;                               // segundos transcurridos de partida
-    this.round = 1;
-    this.roundLeft = ROUND_SECONDS;
-    this.rentAcc = 0;
-    this.cardAcc = 12;
-    this.lastEvent = null;
-    this.finished = false;
+    this.tokens = new Map();
+    this.googleMap = new Map();
+    this.active = [];
+    this.offers = [];
+    this.events = [];
+    this.dirty = new Set();
+    this.time = 0;
+    this.nextNews = 45;
+    this.endLeft = null;
     this.podium = null;
-    this.endLeft = 0;
     this.ownV = 0;
+
+    if (saved) this.load(saved);
   }
 
-  season() { return Math.floor(this.time / SEASON_SECONDS) % 2 === 0 ? 'verano' : 'invierno'; }
-  isNight() { return (this.time % DAY_CYCLE) >= 480; }
+  season() { return Math.floor(this.time / 180) % 2 === 0 ? 'verano' : 'invierno'; }
+  isNight() { return (this.time % CFG.dayCycle) >= 480; }
+  dayPhase() { return (this.time % CFG.dayCycle) / CFG.dayCycle; }
 
-  addPlayer(id, name, color) {
-    if (this.players.has(id)) return this.players.get(id);
-    const p = { id, name: (name || 'Jugador').slice(0, 18), color, cash: START_CASH, score: START_CASH, connected: true, owned: 0, built: 0, income: 0 };
-    this.players.set(id, p);
-    return p;
-  }
+  cityF(k) { return 0.6 + 0.4 * this.map.cities[k].w; }
+  landPrice(i) { const c = this.map.cells[i]; return CFG.landPrice[c.zone] * (c.zone ? this.cityF(c.city) : 1) * this.idx[c.city]; }
+  buildCost(i, t) { const c = this.map.cells[i]; return BUILDINGS[t].cost * this.cityF(c.city) * this.idx[c.city]; }
+  upgradeCost(i) { return this.buildCost(i, this.btype[i]) * 0.5 * (this.level[i] + 1); }
+  value(i) { return this.landPrice(i) + (this.btype[i] ? this.buildCost(i, this.btype[i]) * (1 + 0.5 * this.level[i]) : 0); }
 
-  // valor actual de una parcela (suelo + edificio + mejoras)
-  cellValue(i) {
-    const c = this.map.cells[i]; if (!c) return 0;
-    let v = c.basePrice * this.idx[c.province];
-    const t = this.btype[i];
-    if (t) {
-      const b = BUILDINGS[t];
-      const l = this.level[i];
-      v += b.cost * (1 + l * UPGRADE_MULT * 0.85);
+  neighbors(i) {
+    const { W, H, cells, grid } = this.map, { c, r } = cells[i], out = [];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const cc = c + dc, rr = r + dr;
+      if (cc < 0 || rr < 0 || cc >= W || rr >= H) continue;
+      const j = grid[rr * W + cc];
+      if (j >= 0) out.push(j);
     }
-    return Math.round(v);
-  }
-
-  // renta cada RENT_PERIOD segundos de una parcela construida
-  income(i) {
-    const t = this.btype[i]; if (!t || !this.owner[i]) return 0;
-    const cell = this.map.cells[i], b = BUILDINGS[t];
-    let mult = 1 + this.level[i] * 0.55;
-    if (b.ideal.includes(cell.zone)) mult *= 1.32;
-    if (this.season() === 'verano' && (t === 'hotel' || cell.zone === 'turistica')) mult *= 1.38;
-    if (this.season() === 'invierno' && (t === 'fabrica' || t === 'oficinas')) mult *= 1.22;
-    if (cell.river || cell.coast) mult *= 1.12;
-    // sinergia con vecinos del mismo dueño o complementarios
-    const { W, H, grid } = this.map;
-    for (const [dc, dr] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-      const nc = cell.c + dc, nr = cell.r + dr;
-      if (nc < 0 || nc >= W || nr < 0 || nr >= H) continue;
-      const j = grid[nr * W + nc]; if (j < 0 || !this.btype[j]) continue;
-      if (this.owner[j] === this.owner[i]) mult *= 1.05;
-      if ((t === 'hotel' && this.btype[j] === 'bar') || (t === 'bar' && this.btype[j] === 'hotel')) mult *= 1.12;
-      if ((t === 'vinedo' && this.btype[j] === 'hotel') || (t === 'casa' && this.btype[j] === 'bar')) mult *= 1.08;
-    }
-    let inc = Math.round(b.rent * mult * this.idx[cell.province]);
-    const night = this.isNight();
-    if (!night && (t === 'oficinas' || t === 'campo')) inc *= 1.3;
-    if (night && (t === 'bar' || t === 'hotel')) inc *= 1.3;
-    const o = this.owner[i];
-    if (this.squareBlock(i, o)) inc *= 1.5;                                  // manzana completa 2x2
-    const a = this.albumOf(o); inc *= 1 + (a.routes >= 3 ? 0.3 : a.routes === 2 ? 0.15 : 0); // rutas comerciales
-    if (a.regions.has(PROVINCES[cell.province].region)) inc *= 1.05;           // álbum completo
-    return Math.round(inc);
+    return out;
   }
 
   squareBlock(i, o) {
-    const { W, cells, grid } = this.map, c = cells[i].c, r = cells[i].r;
+    const { W, H, cells, grid } = this.map, { c, r } = cells[i];
     for (const dc of [-1, 0]) for (const dr of [-1, 0]) {
       let ok = true;
-      for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { 
-        const j = grid[(r + dr + y) * W + c + dc + x]; 
-        if (c + dc + x < 0 || j == null || j < 0 || this.owner[j] !== o) { ok = false; break; } 
+      for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const cc = c + dc + x, rr = r + dr + y;
+        if (cc < 0 || rr < 0 || cc >= W || rr >= H) { ok = false; break; }
+        const j = grid[rr * W + cc];
+        if (j < 0 || this.owner[j] !== o) { ok = false; break; }
       }
       if (ok) return true;
     }
     return false;
   }
 
-  // álbum de provincias y rutas comerciales de un jugador (se recalcula como mucho una vez por segundo)
   albumOf(id) {
-    const key = this.ownV + '|' + this.time; this._alb = this._alb || new Map();
-    let a = this._alb.get(id); if (a && a.key === key) return a;
+    const key = this.ownV + '|' + Math.floor(this.time);
+    this._alb = this._alb || new Map();
+    let a = this._alb.get(id);
+    if (a && a.key === key) return a;
     const provs = new Set(), cities = new Set();
-    for (const i of this.ownedBy(id)) { const c = this.map.cells[i]; provs.add(c.province); if (this.btype[i]) cities.add(c.city); }
-    const regions = new Set();
-    for (const reg of new Set(PROVINCES.map(p => p.region))) if (PROVINCES.every((p, n) => p.region !== reg || provs.has(n))) regions.add(reg);
-    a = { key, provs, regions, routes: cities.size }; this._alb.set(id, a); return a;
-  }
-
-  // iniciar o encolar remate de una parcela libre
-  startAuction(playerId, cellIndex, openingBid) {
-    const p = this.players.get(playerId), c = this.map.cells[cellIndex];
-    if (!p || !c || this.finished) return { ok: false, msg: 'Parcela inválida' };
-    if (this.owner[cellIndex]) return { ok: false, msg: 'Esa parcela ya tiene dueño' };
-    if (this.active?.cell === cellIndex || this.queue.some(q => q.cell === cellIndex)) return { ok: false, msg: 'Ya está en remate' };
-    const min = Math.round(c.basePrice * this.idx[c.province]);
-    const bid = Math.max(min, Math.round(openingBid || min));
-    if (p.cash < bid) return { ok: false, msg: 'No te alcanza el efectivo' };
-    const lot = { cell: cellIndex, price: bid, leader: playerId, leaderName: p.name, leaderColor: p.color, left: AUCTION_SECONDS, starter: playerId, bids: 1 };
-    if (!this.active) this.active = lot; else this.queue.push(lot);
-    return { ok: true, lot, queued: this.active !== lot };
-  }
-
-  placeBid(playerId, amount) {
-    const p = this.players.get(playerId), a = this.active;
-    if (!p || !a) return { ok: false, msg: 'No hay remate activo' };
-    const min = a.price + AUCTION_MIN_STEP;
-    const bid = Math.round(amount || min);
-    if (bid < min) return { ok: false, msg: `La puja mínima es $${min.toLocaleString('es-AR')}` };
-    if (p.cash < bid) return { ok: false, msg: 'No te alcanza el efectivo' };
-    a.price = bid; a.leader = playerId; a.leaderName = p.name; a.leaderColor = p.color; a.bids++;
-    if (a.left < 9) a.left = 9; // extensión anti-sniping
-    return { ok: true, lot: a };
-  }
-
-  finishAuction() {
-    const a = this.active; if (!a) return null;
-    this.active = this.queue.shift() || null;
-    const winner = this.players.get(a.leader);
-    if (winner && winner.cash >= a.price && !this.owner[a.cell]) {
-      winner.cash -= a.price;
-      this.owner[a.cell] = winner.id;
-      this.ownV++;
-      return { cell: a.cell, winner: winner.id, winnerName: winner.name, price: a.price };
+    for (let i = 0; i < this.owner.length; i++) {
+      if (this.owner[i] !== id) continue;
+      const c = this.map.cells[i];
+      provs.add(c.province);
+      if (this.btype[i]) cities.add(c.city);
     }
-    return { cell: a.cell, winner: null };
+    const regions = [];
+    for (const reg of new Set(PROVINCES.map(p => p.region))) {
+      if (PROVINCES.every((p, n) => p.region !== reg || provs.has(n))) regions.push(reg);
+    }
+    a = { key, album: [...provs], regions, routes: cities.size };
+    this._alb.set(id, a);
+    return a;
   }
 
-  build(playerId, cellIndex, type) {
-    const p = this.players.get(playerId), b = BUILDINGS[type];
-    if (!p || !b || this.owner[cellIndex] !== playerId) return { ok: false, msg: 'No sos dueño de esa parcela' };
-    if (this.btype[cellIndex]) return { ok: false, msg: 'Ya hay una construcción; podés mejorarla' };
-    if (p.cash < b.cost) return { ok: false, msg: 'Efectivo insuficiente' };
-    p.cash -= b.cost;
-    this.btype[cellIndex] = type;
-    this.level[cellIndex] = 0;
-    const prov = this.map.cells[cellIndex].province;
-    this.idxVel[prov] += 0.012; // construir impulsa la economía local
-    return { ok: true, cell: cellIndex, type, level: 0 };
+  cellIncome(i) {
+    const t = this.btype[i], owner = this.owner[i];
+    if (!t || !owner) return 0;
+    const cell = this.map.cells[i], k = cell.city, idx = this.idx[k];
+    let inc = BUILDINGS[t].inc * this.cityF(k) * (1 + 0.4 * this.level[i]);
+    if (t !== 'casa') inc *= idx;
+    if (t === 'oficinas') inc *= idx;
+
+    const nb = this.neighbors(i);
+    if (t === 'campo') {
+      let n = 0; for (const j of nb) if (this.btype[j] === 'campo' && this.owner[j] === owner) n++;
+      inc *= 1 + 0.12 * Math.min(4, n);
+    }
+    if (t === 'vinedo') inc *= Math.min(3, 1 + 0.03 * Math.max(0, this.time - this.builtAt[i]) / 60);
+    if (t === 'bar') {
+      let n = 0; for (const j of nb) if (PEOPLE.has(this.btype[j])) n++;
+      inc *= 1 + 0.15 * n;
+    }
+    if (t === 'hotel') inc *= this.map.cities[k].season === this.season() ? 3 : 0.6;
+    for (const j of nb) if (this.btype[j] === 'fabrica' && this.owner[j] !== owner) inc *= 0.85;
+
+    let reg = cell.region; if (reg === 'andes') reg = cell.lat < -39 ? 'patagonia' : 'cuyo';
+    const ct = this.map.cities[k];
+    for (const e of this.active) {
+      if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur) && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
+    }
+
+    // Bonus día / noche
+    const night = this.isNight();
+    if (!night && (t === 'oficinas' || t === 'campo')) inc *= 1.3;
+    if (night && (t === 'bar' || t === 'hotel')) inc *= 1.3;
+
+    // Bonus manzana 2x2, rutas comerciales y álbum de provincias
+    if (this.squareBlock(i, owner)) inc *= 1.5;
+    const a = this.albumOf(owner);
+    inc *= 1 + (a.routes >= 3 ? 0.3 : a.routes === 2 ? 0.15 : 0);
+    if (a.regions.includes(PROVINCES[cell.province].region)) inc *= 1.05;
+
+    return inc;
   }
 
-  upgrade(playerId, cellIndex) {
-    const p = this.players.get(playerId), t = this.btype[cellIndex];
-    if (!p || !t || this.owner[cellIndex] !== playerId) return { ok: false, msg: 'No hay edificio tuyo acá' };
-    const l = this.level[cellIndex];
-    if (l >= 3) return { ok: false, msg: 'Ya está al nivel máximo (★3)' };
-    const cost = Math.round(BUILDINGS[t].cost * UPGRADE_MULT * (l + 1));
-    if (p.cash < cost) return { ok: false, msg: 'Efectivo insuficiente' };
-    p.cash -= cost;
-    this.level[cellIndex] = l + 1;
-    return { ok: true, cell: cellIndex, type: t, level: l + 1 };
+  bumpCity(k, delta) {
+    this.idx[k] = Math.max(0.4, Math.min(2.5, +(this.idx[k] + delta).toFixed(4)));
   }
 
-  sellToBank(playerId, cellIndex) {
-    const p = this.players.get(playerId);
-    if (!p || this.owner[cellIndex] !== playerId) return { ok: false, msg: 'No sos dueño' };
-    const payout = Math.round(this.cellValue(cellIndex) * SELL_RETURN);
-    p.cash += payout;
-    this.owner[cellIndex] = null; this.btype[cellIndex] = null; this.level[cellIndex] = 0; this.ownV++;
-    return { ok: true, cell: cellIndex, payout };
+  // ── Jugadores y sesión ──
+  makePlayer(name, googleSub = null) {
+    const id = 'p_' + crypto.randomBytes(4).toString('hex');
+    const token = crypto.randomBytes(16).toString('hex');
+    const color = COLORS[this.players.size % COLORS.length];
+    const pl = {
+      id, token, googleSub, name: (name || 'Inmobiliaria').slice(0, 18), color,
+      money: CFG.startMoney, shares: {}, stocks: {}, stockMult: 1, online: true,
+      parcels: 0, income: 0, worth: CFG.startMoney, price: 10, float: 0,
+    };
+    this.players.set(id, pl);
+    this.tokens.set(token, id);
+    if (googleSub) this.googleMap.set(googleSub, id);
+    this.coHist[id] = [pl.price];
+    return pl;
   }
 
-  // comercio directo entre jugadores (P2P)
-  createOffer(fromId, toId, cellIndex, price) {
-    const from = this.players.get(fromId), to = this.players.get(toId);
-    price = Math.round(price);
-    if (!from || !to || fromId === toId || this.owner[cellIndex] !== fromId || price < 1000) return { ok: false, msg: 'Oferta inválida' };
-    this.offers = this.offers.filter(o => !(o.from === fromId && o.cell === cellIndex));
-    const offer = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2,5)}`, from: fromId, fromName: from.name, to: toId, cell: cellIndex, price, ttl: 45 };
-    this.offers.push(offer);
-    return { ok: true, offer };
+  resume(token) { const id = this.tokens.get(token); return id ? this.players.get(id) : null; }
+  joinGoogle(sub, name) {
+    const ex = this.googleMap.get(sub);
+    if (ex && this.players.has(ex)) return this.players.get(ex);
+    return this.makePlayer(name, sub);
+  }
+  joinGuest(name) { return this.makePlayer(name || 'Inmobiliaria #' + (this.players.size + 1)); }
+  leave(id) { const p = this.players.get(id); if (p) p.online = false; }
+
+  // ── Acciones ──
+  buy(pl, i) {
+    const c = this.map.cells[i];
+    if (!c) return 'Parcela inválida';
+    if (this.owner[i]) return 'Ya tiene dueño';
+    const cost = this.landPrice(i);
+    if (pl.money < cost) return 'No te alcanza la plata';
+    pl.money -= cost;
+    this.owner[i] = pl.id;
+    this.ownV++;
+    this.bumpCity(c.city, 0.008 / Math.max(1, this.map.cities[c.city].w));
+    this.dirty.add(i);
+    return null;
   }
 
-  respondOffer(playerId, offerId, accept) {
-    const idx = this.offers.findIndex(o => o.id === offerId && o.to === playerId);
-    if (idx < 0) return { ok: false, msg: 'La oferta expiró' };
+  sell(pl, i) {
+    if (this.owner[i] !== pl.id) return 'No es tuya';
+    const payout = this.value(i) * CFG.sellRatio;
+    pl.money += payout;
+    this.owner[i] = null; this.btype[i] = null; this.level[i] = 0; this.builtAt[i] = 0;
+    this.ownV++;
+    this.bumpCity(this.map.cells[i].city, -0.006);
+    this.dirty.add(i);
+    return null;
+  }
+
+  build(pl, i, t) {
+    const B = BUILDINGS[t], c = this.map.cells[i];
+    if (!c || !B) return 'Construcción inválida';
+    if (this.owner[i] !== pl.id) return 'No es tuya';
+    if (this.btype[i]) return 'Ya hay algo construido';
+    let reg = c.region; if (reg === 'andes') reg = c.lat < -39 ? 'patagonia' : 'cuyo';
+    if (!B.zones.includes(c.zone)) return 'No se puede construir en esta zona';
+    if (B.regions && !B.regions.includes(reg)) return 'Solo en Cuyo, NOA o Patagonia';
+    if (B.tourist && !this.map.cities[c.city].tur) return 'Solo en ciudades turísticas';
+    const cost = this.buildCost(i, t);
+    if (pl.money < cost) return 'No te alcanza la plata';
+    pl.money -= cost;
+    this.btype[i] = t; this.level[i] = 0; this.builtAt[i] = this.time;
+    this.ownV++;
+    this.bumpCity(c.city, (t === 'edificio' ? 0.024 : t === 'fabrica' ? -0.008 : 0.012) / Math.max(1, this.map.cities[c.city].w));
+    this.dirty.add(i);
+    return null;
+  }
+
+  upgrade(pl, i) {
+    if (this.owner[i] !== pl.id || !this.btype[i]) return 'No hay edificio tuyo acá';
+    if (this.level[i] >= CFG.maxLevel) return 'Nivel máximo alcanzado';
+    const cost = this.upgradeCost(i);
+    if (pl.money < cost) return 'No te alcanza la plata';
+    pl.money -= cost;
+    this.level[i]++;
+    this.dirty.add(i);
+    return null;
+  }
+
+  demolish(pl, i) {
+    if (this.owner[i] !== pl.id || !this.btype[i]) return 'Nada que demoler';
+    this.btype[i] = null; this.level[i] = 0; this.builtAt[i] = 0;
+    this.ownV++;
+    this.dirty.add(i);
+    return null;
+  }
+
+  fund(pl, k, qty) {
+    qty = Math.trunc(Number(qty));
+    if (!this.map.cities[k] || !qty) return 'Operación inválida';
+    const p = CFG.shareBase * this.idx[k];
+    if (qty > 0) {
+      const cost = p * qty;
+      if (pl.money < cost) return 'No te alcanza la plata';
+      pl.money -= cost;
+      pl.shares[k] = (pl.shares[k] || 0) + qty;
+      this.bumpCity(k, 0.0018 * qty / Math.max(1, this.map.cities[k].w));
+    } else {
+      const sell = -qty, have = pl.shares[k] || 0;
+      if (have < sell) return 'No tenés tantas acciones';
+      pl.shares[k] = have - sell;
+      if (!pl.shares[k]) delete pl.shares[k];
+      pl.money += p * sell * 0.98;
+      this.bumpCity(k, -0.0018 * sell / Math.max(1, this.map.cities[k].w));
+    }
+    return null;
+  }
+
+  trade(pl, coId, qty) {
+    qty = Math.trunc(Number(qty));
+    const co = this.players.get(coId);
+    if (!co || co.id === pl.id || !qty) return 'Operación inválida';
+    const have = pl.stocks[coId] || 0;
+    if (qty > 0) {
+      if (have + qty > CFG.coMax) return `Máximo ${CFG.coMax} acciones por inmobiliaria`;
+      if (co.float + qty > CFG.coShares - 100) return 'No quedan acciones disponibles';
+      const cost = co.price * qty;
+      if (pl.money < cost) return 'No te alcanza la plata';
+      pl.money -= cost;
+      pl.stocks[coId] = have + qty;
+      co.stockMult = Math.min(2.4, co.stockMult * (1 + 0.0012 * qty));
+    } else {
+      const sell = -qty;
+      if (have < sell) return 'No tenés tantas acciones';
+      pl.stocks[coId] = have - sell;
+      if (!pl.stocks[coId]) delete pl.stocks[coId];
+      pl.money += co.price * sell * 0.98;
+      co.stockMult = Math.max(0.45, co.stockMult * (1 - 0.0012 * sell));
+    }
+    this.recalc();
+    return null;
+  }
+
+  rename(pl, name) {
+    const n = String(name || '').trim().slice(0, 18);
+    if (!n) return 'Nombre inválido';
+    pl.name = n;
+    return null;
+  }
+
+  offer(pl, { kind, cell, to, price }) {
+    price = Math.round(Number(price));
+    const target = this.players.get(to);
+    if (!target || target.id === pl.id || !this.map.cells[cell] || price < 1) return 'Oferta inválida';
+    if (kind === 'sell' && this.owner[cell] !== pl.id) return 'No sos dueño de esa parcela';
+    if (kind === 'buy' && this.owner[cell] !== target.id) return 'Esa parcela ya cambió de dueño';
+    const id = crypto.randomBytes(4).toString('hex');
+    const off = { id, kind, cell, from: pl.id, to: target.id, price, ttl: 60 };
+    this.offers.push(off);
+    const c = this.map.cells[cell], ct = this.map.cities[c.city].name;
+    const label = this.btype[cell] ? `${BUILDINGS[this.btype[cell]].name} en ${ct}` : `parcela en ${ct}`;
+    this.events.push({ t: 'offer', to: target.id, fromName: pl.name, label, offer: off });
+    return null;
+  }
+
+  reply(pl, offerId, accept) {
+    const idx = this.offers.findIndex(o => o.id === offerId && o.to === pl.id);
+    if (idx < 0) return 'La oferta ya venció';
     const [o] = this.offers.splice(idx, 1);
-    if (!accept) return { ok: true, accepted: false, offer: o };
-    const buyer = this.players.get(playerId), seller = this.players.get(o.from);
-    if (!buyer || !seller || this.owner[o.cell] !== o.from) return { ok: false, msg: 'La parcela ya no está disponible' };
-    if (buyer.cash < o.price) return { ok: false, msg: 'No te alcanza el efectivo' };
-    buyer.cash -= o.price; seller.cash += o.price;
-    this.owner[o.cell] = buyer.id; this.ownV++;
-    return { ok: true, accepted: true, offer: o };
+    const other = this.players.get(o.from);
+    if (!accept || !other) return null;
+    const seller = o.kind === 'sell' ? other : pl;
+    const buyer = o.kind === 'sell' ? pl : other;
+    if (this.owner[o.cell] !== seller.id) return 'La parcela ya no está disponible';
+    if (buyer.money < o.price) return 'No alcanza la plata para completar';
+    buyer.money -= o.price; seller.money += o.price;
+    this.owner[o.cell] = buyer.id;
+    this.ownV++;
+    this.dirty.add(o.cell);
+    this.events.push({ t: 'toast', to: other.id, text: `${pl.name} aceptó tu oferta por $${o.price.toLocaleString('es-AR')}` });
+    return null;
   }
 
-  // carta evento económica que afecta una provincia o a los jugadores
-  triggerEvent() {
-    const card = CARDS[Math.floor(Math.random() * CARDS.length)];
-    const prov = Math.floor(Math.random() * PROVINCES.length);
-    const pName = PROVINCES[prov].name;
-    let detail = card.text.replace('{P}', pName);
-    if (card.kind === 'boom') this.idx[prov] = Math.min(1.65, +(this.idx[prov] + card.delta).toFixed(3));
-    else if (card.kind === 'crisis') this.idx[prov] = Math.max(0.65, +(this.idx[prov] - card.delta).toFixed(3));
-    else if (card.kind === 'subsidy') {
-      for (const p of this.players.values()) p.cash += card.delta;
-    } else if (card.kind === 'tax') {
-      for (const p of this.players.values()) {
-        const properties = this.ownedBy(p.id).length;
-        p.cash = Math.max(0, p.cash - properties * card.delta);
-      }
-    }
-    this.lastEvent = { id: card.id, title: card.title, detail, kind: card.kind, province: prov, at: this.time };
-    return this.lastEvent;
-  }
-
-  ownedBy(playerId) {
-    const list = [];
-    for (let i = 0; i < this.owner.length; i++) if (this.owner[i] === playerId) list.push(i);
-    return list;
-  }
-
-  // tick de 1 segundo
+  // ── Simulación por segundo ──
   tick() {
-    const events = [];
-    if (this.finished) {
-      if (this.endLeft > 0 && --this.endLeft === 0) { this.resetMatch(); events.push({ type: 'reset' }); }
-      return events;
-    }
+    if (this.podium) return;
     this.time++;
-    this.roundLeft--;
 
-    // remate activo
-    if (this.active) {
-      this.active.left--;
-      if (this.active.left <= 0) events.push({ type: 'auction_end', ...this.finishAuction() });
-    }
-
-    // oferta P2P caducada
+    // Vencimiento de noticias y ofertas
+    this.active = this.active.filter(e => --e.left > 0);
     this.offers = this.offers.filter(o => --o.ttl > 0);
 
-    // oscilación suave de los índices provinciales
-    for (let p = 0; p < PROVINCES.length; p++) {
-      this.idxVel[p] = this.idxVel[p] * 0.85 + (Math.random() - 0.5) * 0.008 + (1.0 - this.idx[p]) * 0.015;
-      this.idx[p] = Math.max(0.65, Math.min(1.65, +(this.idx[p] + this.idxVel[p]).toFixed(4)));
-    }
-
-    // acreditar rentas
-    if (++this.rentAcc >= RENT_PERIOD) {
-      this.rentAcc = 0;
-      const payouts = {};
-      for (let i = 0; i < this.owner.length; i++) {
-        const o = this.owner[i]; if (!o || !this.btype[i]) continue;
-        const inc = this.income(i);
-        const p = this.players.get(o);
-        if (p) { p.cash += inc; payouts[o] = (payouts[o] || 0) + inc; }
-      }
-      if (Object.keys(payouts).length) events.push({ type: 'rent', payouts });
-    }
-
-    // carta evento periódica
-    if (++this.cardAcc >= CARD_PERIOD) {
-      this.cardAcc = 0;
-      events.push({ type: 'card', card: this.triggerEvent() });
-    }
-
-    // fin de ronda / fin de partida
-    if (this.roundLeft <= 0) {
-      if (this.round >= MAX_ROUNDS) {
-        this.finished = true;
-        this.podium = this.ranking();
-        this.endLeft = 20;
-        events.push({ type: 'game_over', podium: this.podium });
-      } else {
-        this.round++;
-        this.roundLeft = ROUND_SECONDS;
-        // bono de fin de ronda equivalente a 2 ciclos de renta
-        for (const p of this.players.values()) p.cash += Math.round(p.income * 2);
-        events.push({ type: 'round', round: this.round });
+    // Oscilación de índices por ciudad
+    for (let k = 0; k < this.idx.length; k++) {
+      this.idxVel[k] = this.idxVel[k] * 0.88 + (Math.random() - 0.5) * 0.005 + (1.0 - this.idx[k]) * 0.008;
+      this.bumpCity(k, this.idxVel[k]);
+      if (this.time % 2 === 0) {
+        this.history[k].push(this.idx[k]);
+        if (this.history[k].length > 600) this.history[k].shift();
       }
     }
 
-    this.recalcScores();
-    return events;
+    // Noticias económicas
+    if (--this.nextNews <= 0) {
+      this.nextNews = 55 + Math.floor(Math.random() * 45);
+      const n = NEWS[Math.floor(Math.random() * NEWS.length)];
+      this.active.push({ ...n, left: n.dur });
+      for (let k = 0; k < this.map.cities.length; k++) {
+        const ct = this.map.cities[k];
+        if (n.tur && !ct.tur) continue;
+        this.bumpCity(k, n.delta * (0.6 + Math.random() * 0.8));
+      }
+      this.events.push({ t: 'news', text: n.text, pct: Math.round(n.delta * 100), up: n.delta > 0 });
+    }
+
+    // Ingreso pasivo y rentas
+    for (const p of this.players.values()) {
+      p.income = p.online ? CFG.passiveIncome : 0;
+      if (p.online) p.money += CFG.passiveIncome;
+    }
+    for (let i = 0; i < this.owner.length; i++) {
+      const o = this.owner[i]; if (!o || !this.btype[i]) continue;
+      const p = this.players.get(o); if (!p) continue;
+      const inc = this.cellIncome(i);
+      p.money += inc;
+      p.income += inc;
+    }
+
+    // Dividendos de acciones de inmobiliarias
+    for (const holder of this.players.values()) {
+      for (const [coId, qty] of Object.entries(holder.stocks)) {
+        const co = this.players.get(coId); if (!co) continue;
+        const net = Math.max(0, co.income - (co.online ? CFG.passiveIncome : 0));
+        holder.money += net * CFG.coDividend * (qty / CFG.coShares);
+      }
+    }
+
+    this.recalc();
+
+    if (this.time % 2 === 0) {
+      for (const p of this.players.values()) {
+        const h = this.coHist[p.id] || (this.coHist[p.id] = []);
+        h.push(p.price);
+        if (h.length > 300) h.shift();
+      }
+    }
+
+    // Fin de partida cuando se llena el mapa
+    const ownedCount = this.owner.filter(Boolean).length;
+    if (this.endLeft === null && ownedCount >= this.owner.length * FILL_TO_END) this.endLeft = EXTRA_SECONDS;
+    if (this.endLeft !== null && --this.endLeft <= 0) {
+      this.podium = [...this.players.values()].sort((a, b) => b.worth - a.worth).slice(0, 3).map(p => ({ name: p.name, worth: p.worth }));
+    }
   }
 
-  resetMatch() {
-    this.map = generateMap(Math.floor(Math.random() * 899999 + 100000));
-    const N = this.map.W * this.map.H;
-    this.owner = new Array(N).fill(null); this.btype = new Array(N).fill(null); this.level = new Uint8Array(N);
-    this.idx = PROVINCES.map(() => 1.0); this.idxVel = PROVINCES.map(() => 0);
-    this.active = null; this.queue = []; this.offers = [];
-    this.time = 0; this.round = 1; this.roundLeft = ROUND_SECONDS; this.rentAcc = 0; this.cardAcc = 12;
-    this.lastEvent = null; this.finished = false; this.podium = null; this.ownV++;
-    for (const p of this.players.values()) Object.assign(p, { cash: START_CASH, score: START_CASH, owned: 0, built: 0, income: 0 });
-  }
-
-  recalcScores() {
-    for (const p of this.players.values()) { p.owned = 0; p.built = 0; p.income = 0; p.score = p.cash; }
+  recalc() {
+    for (const p of this.players.values()) { p.parcels = 0; p.worth = p.money; p.float = 0; }
     for (let i = 0; i < this.owner.length; i++) {
       const o = this.owner[i]; if (!o) continue;
       const p = this.players.get(o); if (!p) continue;
-      p.owned++;
-      if (this.btype[i]) { p.built++; p.income += this.income(i); }
-      p.score += this.cellValue(i);
+      p.parcels++;
+      p.worth += this.value(i);
+    }
+    for (const p of this.players.values()) {
+      for (const [k, qty] of Object.entries(p.shares)) p.worth += qty * CFG.shareBase * this.idx[+k];
+      for (const [coId, qty] of Object.entries(p.stocks)) {
+        const co = this.players.get(coId);
+        if (co) { p.worth += qty * co.price; co.float += qty; }
+      }
+    }
+    for (const p of this.players.values()) {
+      p.stockMult = 1 + (p.stockMult - 1) * 0.998;
+      const base = Math.max(5, (p.worth + p.income * 45) / CFG.coShares);
+      p.price = +(base * p.stockMult).toFixed(2);
     }
   }
 
-  ranking() {
-    this.recalcScores();
-    return [...this.players.values()].sort((a, b) => b.score - a.score);
+  takeChanges() {
+    const out = [];
+    for (const i of this.dirty) out.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
+    this.dirty.clear();
+    return out;
   }
 
-  // estado compacto que se transmite a todos los clientes cada segundo
   snapshot() {
-    const players = this.ranking().map(({ id, name, color, cash, score, owned, built, income, connected }) => {
-      const a = this.albumOf(id);
-      return { id, name, color, cash, score, owned, built, income, connected, provs: a.provs.size, regions: a.regions.size, routes: a.routes };
+    this.recalc();
+    const players = [...this.players.values()].map(p => {
+      const a = this.albumOf(p.id);
+      return {
+        id: p.id, name: p.name, color: p.color, money: p.money, income: p.income, worth: p.worth,
+        parcels: p.parcels, online: p.online, shares: p.shares, stocks: p.stocks,
+        price: p.price, float: p.float, album: a.album, regions: a.regions, routes: a.routes,
+      };
     });
-    return { players, idx: this.idx.map(v => Math.round(v * 10000) / 10000), active: this.active, endLeft: this.endLeft, podium: this.podium, season: this.season(), time: this.time, dayPhase: (this.time % DAY_CYCLE) / DAY_CYCLE };
+    return {
+      players,
+      idx: this.idx,
+      active: this.active,
+      season: this.season(),
+      time: this.time,
+      dayPhase: this.dayPhase(),
+      endLeft: this.endLeft,
+      podium: this.podium,
+    };
   }
 
-  // estado completo al entrar a la sala
-  fullState() {
-    const cells = [];
-    for (let i = 0; i < this.owner.length; i++) if (this.owner[i] || this.btype[i]) {
-      cells.push([i, this.owner[i], this.btype[i], this.level[i]]);
-    }
-    return {
-      code: this.code,
-      seed: this.map.seed,
-      round: this.round,
-      maxRounds: MAX_ROUNDS,
-      roundLeft: this.roundLeft,
-      lastEvent: this.lastEvent,
-      cells,
-      ...this.snapshot()
+  initFor(pl) {
+    const owned = [];
+    for (let i = 0; i < this.owner.length; i++) if (this.owner[i] || this.btype[i]) owned.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
+    const { W, H, cells, cities } = this.map;
+    const mapPack = {
+      W, H,
+      c: cells.map(x => x.c), r: cells.map(x => x.r), h: cells.map(x => x.h),
+      lat: cells.map(x => x.lat), zone: cells.map(x => x.zone),
+      city: cells.map(x => x.city), region: cells.map(x => x.region),
+      province: cells.map(x => x.province), provinces: PROVINCES,
     };
+    return {
+      t: 'init', you: pl.id, token: pl.token,
+      map: mapPack, cities, buildings: BUILDINGS, cfg: CFG,
+      history: this.history, coHist: this.coHist, owned,
+      ...this.snapshot(),
+    };
+  }
+
+  save() {
+    const owned = [];
+    for (let i = 0; i < this.owner.length; i++) if (this.owner[i]) owned.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
+    const players = [...this.players.values()].map(({ online, ...rest }) => rest);
+    return { time: this.time, idx: this.idx, players, owned };
+  }
+
+  load(s) {
+    if (!s) return;
+    this.time = s.time || 0;
+    if (Array.isArray(s.idx) && s.idx.length === this.idx.length) this.idx = s.idx;
+    for (const p of (s.players || [])) {
+      p.online = false; p.stocks = p.stocks || {}; p.shares = p.shares || {}; p.stockMult = p.stockMult || 1;
+      this.players.set(p.id, p);
+      this.tokens.set(p.token, p.id);
+      if (p.googleSub) this.googleMap.set(p.googleSub, p.id);
+      this.coHist[p.id] = [p.price || 10];
+    }
+    for (const [i, o, b, l, ba] of (s.owned || [])) {
+      if (i < this.owner.length && this.players.has(o)) {
+        this.owner[i] = o; this.btype[i] = b || null; this.level[i] = l || 0; this.builtAt[i] = ba || 0;
+      }
+    }
+    this.ownV++;
+    this.recalc();
+  }
+
+  reset() {
+    const N = this.map.cells.length, C = this.map.cities.length;
+    this.owner = new Array(N).fill(null); this.btype = new Array(N).fill(null);
+    this.level = new Uint8Array(N); this.builtAt = new Float64Array(N);
+    this.idx = new Array(C).fill(1.0); this.idxVel = new Array(C).fill(0);
+    this.history = Array.from({ length: C }, () => [1.0]);
+    this.active = []; this.offers = []; this.dirty.clear();
+    this.time = 0; this.endLeft = null; this.podium = null; this.ownV++;
+    for (const p of this.players.values()) {
+      Object.assign(p, { money: CFG.startMoney, shares: {}, stocks: {}, stockMult: 1, parcels: 0, income: 0, worth: CFG.startMoney, price: 10, float: 0 });
+      this.coHist[p.id] = [10];
+    }
   }
 }
 
-module.exports = { Game, generateMap, PROVINCES, CITIES, BUILDINGS, CARDS, START_CASH, UPGRADE_MULT, SELL_RETURN, RENT_PERIOD };
+module.exports = { Game };
