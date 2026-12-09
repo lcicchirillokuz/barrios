@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-//  Cliente: conexión online + interfaz
+//  Cliente: conexión online + interfaz (v0.3 + día/noche + álbum)
 // ─────────────────────────────────────────────────────────────
 import { World } from './world.js';
 
@@ -14,7 +14,7 @@ const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
 const S = {
   ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false,
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
-  players: new Map(), idx: [], history: [], active: [], season: 'verano', time: 0,
+  players: new Map(), idx: [], history: [], active: [], season: 'verano', time: 0, dayPhase: 0,
   sel: null, selCity: null, pendingOffer: null,
   view: null, selCo: null, tab: 'cities', coHist: {}, googleId: null, credential: null,
 };
@@ -34,7 +34,7 @@ function connect() {
 const send = m => S.ws?.readyState === 1 && S.ws.send(JSON.stringify(m));
 const join = () => send({ t: 'join', token: S.token, credential: S.credential, name: S.name });
 setInterval(() => send({ t: 'ping' }), 25000);
-setInterval(() => { if (S.joined) fetch('/health').catch(() => {}); }, 240000); // mantiene despierto el servidor gratis mientras jugás
+setInterval(() => { if (S.joined) fetch('/health').catch(() => {}); }, 240000);
 
 function handle(m) {
   switch (m.t) {
@@ -74,13 +74,15 @@ let lastColors = '';
 function applyState(m) {
   S.players = new Map(m.players.map(p => [p.id, p]));
   S.idx = m.idx; S.active = m.active; showEnd(m); S.season = m.season; S.time = m.time;
+  if (typeof m.dayPhase === 'number') { S.dayPhase = m.dayPhase; world.setDayPhase(m.dayPhase); }
   if (S.history.length) m.idx.forEach((v, k) => { const h = S.history[k]; h.push(v); if (h.length > 600) h.shift(); });
   if (S.ready && m.time % 2 === 0) for (const p of m.players) { const h = S.coHist[p.id] || (S.coHist[p.id] = []); h.push(p.price); if (h.length > 300) h.shift(); }
   const colors = Object.fromEntries(m.players.map(p => [p.id, p.color])), ck = JSON.stringify(colors);
   world.setPlayerColors(colors); if (ck !== lastColors && S.ready) { lastColors = ck; world.recolorAll(); }
   const me = S.players.get(S.you);
   if (me) { $('#money').textContent = fmt(me.money); $('#income').textContent = `+${fmt2(me.income)}/s`; $('#youName').textContent = me.name; }
-  $('#season').textContent = S.season === 'verano' ? '☀️ Verano' : '❄️ Invierno';
+  const night = (S.dayPhase || 0) >= (480 / 720);
+  $('#season').textContent = `${night ? '🌙 Noche' : '🌤️ Día'} · ${S.season === 'verano' ? '☀️ Verano' : '❄️ Invierno'}`;
   if (S.ready) { renderPlayers(); renderTicker(); renderDetail(); if (m.time % 5 === 0) drawMinimap(); }
 }
 
@@ -99,6 +101,7 @@ function showEnd({ endLeft, podium }) {
 }
 
 // ── fórmulas espejo del servidor (para mostrar) ──
+const isNight = () => (S.dayPhase || 0) >= (480 / 720);
 const cityF = k => 0.6 + 0.4 * S.cities[k].w;
 const landPrice = i => { const z = S.map.zone[i], k = S.map.city[i]; return S.cfg.landPrice[z] * (z ? cityF(k) : 1) * S.idx[k]; };
 const buildCost = (i, t) => { const k = S.map.city[i]; return S.B[t].cost * cityF(k) * S.idx[k]; };
@@ -113,10 +116,15 @@ function neighbors(i) {
   return out;
 }
 function squareBlock(i, o) {
-  const { W, c, r } = S.map;
+  const { W, H, c, r } = S.map;
   for (const dc of [-1, 0]) for (const dr of [-1, 0]) {
     let ok = true;
-    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const cc = c[i] + dc + x; const j = cc < 0 ? -1 : S.grid[(r[i] + dr + y) * W + cc]; if (j == null || j < 0 || S.owner[j] !== o) { ok = false; break; } }
+    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const cc = c[i] + dc + x, rr = r[i] + dr + y;
+      if (cc < 0 || rr < 0 || cc >= W || rr >= H) { ok = false; break; }
+      const j = S.grid[rr * W + cc];
+      if (j == null || j < 0 || S.owner[j] !== o) { ok = false; break; }
+    }
     if (ok) return true;
   }
   return false;
@@ -135,6 +143,9 @@ function income(i, t = S.btype[i], level = S.level[i], owner = S.owner[i]) {
   let reg = S.map.region[i]; if (reg === 'andes') reg = S.map.lat[i] < -39 ? 'patagonia' : 'cuyo';
   const ct = S.cities[k];
   for (const e of S.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur) && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
+  const night = isNight();
+  if (!night && (t === 'oficinas' || t === 'campo')) inc *= 1.3;
+  if (night && (t === 'bar' || t === 'hotel')) inc *= 1.3;
   if (squareBlock(i, owner)) inc *= 1.5;
   const a = S.players.get(owner) || {};
   inc *= 1 + ((a.routes || 0) >= 3 ? 0.3 : a.routes === 2 ? 0.15 : 0);
@@ -391,7 +402,7 @@ function act(a, i) {
 }
 
 // ── minimapa ──
-const MM = 2; // px por parcela
+const MM = 2;
 function setupMinimap() {
   const cv = $('#minimap'); cv.width = S.map.W * MM; cv.height = S.map.H * MM;
   cv.onclick = e => { const r = cv.getBoundingClientRect(); const c = (e.clientX - r.left) / r.width * S.map.W, rr = (e.clientY - r.top) / r.height * S.map.H; world.jumpTo(c - S.map.W / 2, rr - S.map.H / 2); };
@@ -465,16 +476,16 @@ function setupGoogle(clientId) {
 fetch('/config').then(r => r.json()).then(cfg => {
   if (cfg.googleClientId) {
     setupGoogle(cfg.googleClientId);
-    if (S.token) { $('#joinStatus').textContent = 'Retomando tu sesión…'; doJoin(); } // ya entraste antes en este navegador
+    if (S.token) { $('#joinStatus').textContent = 'Retomando tu sesión…'; doJoin(); }
   }
 }).catch(() => {});
 $('#logoutBtn').onclick = () => { localStorage.removeItem('barrios_token'); try { google.accounts.id.disableAutoSelect(); } catch {} location.reload(); };
-$('#albumBtn').onclick = () => { S.view = S.view === 'album' ? null : 'album'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); };
+$('#albumBtn')?.addEventListener('click', () => { S.view = S.view === 'album' ? null : 'album'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); });
 $('#bolsaBtn').onclick = () => (S.view === 'bolsa' ? (S.view = null, S.selCo = null, lastKey = '', renderDetail()) : openBolsa());
 $('#joinBtn').onclick = doJoin;
 $('#nameInput').addEventListener('keydown', e => e.key === 'Enter' && doJoin());
 addEventListener('keydown', e => { if (e.key === 'Escape') { S.sel = S.selCity = S.selCo = S.view = null; world.select(null); renderDetail(); } });
-$('#myBtn').onclick = () => { // saltar a una parcela tuya
+$('#myBtn').onclick = () => {
   const mine = []; for (let i = 0; i < S.owner.length; i++) if (S.owner[i] === S.you) mine.push(i);
   if (!mine.length) return toast('Todavía no tenés parcelas');
   S.myIdx = ((S.myIdx ?? -1) + 1) % mine.length; world.focusCell(mine[S.myIdx]); world.onSelect(mine[S.myIdx]);
