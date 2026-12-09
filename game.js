@@ -10,20 +10,34 @@ const BASE_INCOME = 1;            // $1 por segundo mientras estás conectado
 const SELL_RATIO = 0.9;           // el banco paga el 90% del valor
 const SHARE_BASE = 50;            // cuota del fondo de una ciudad = 50 × índice
 const MAX_LEVEL = 3;
+const FILL_TO_END = 1;            // fracción del mapa con dueño que dispara el final (1 = 100%)
+const EXTRA_SECONDS = 600;        // tiempo extra antes del podio
+const SHARE_IMPACT = 0.0006;      // cuánto mueve el precio cada cuota
+const SHARE_FEE = 0.02;           // comisión al vender cuotas
+const EVENTS = [
+  ['Cosecha récord', ['campo'], null, 1.4], ['Sequía', ['campo','vinedo'], null, 0.6],
+  ['Furor por el vino argentino', ['vinedo'], null, 1.6], ['Boom de alquileres', ['casa','edificio'], null, 1.4],
+  ['Congelan alquileres', ['casa','edificio'], null, 0.7], ['Mundial: bares llenos', ['bar'], null, 1.7],
+  ['Crisis de consumo', ['bar','hotel'], null, 0.65], ['Reactivación industrial', ['fabrica'], null, 1.4],
+  ['Paro industrial', ['fabrica'], null, 0.6], ['Vuelta a la oficina', ['oficinas'], null, 1.4],
+  ['Moda del trabajo remoto', ['oficinas'], null, 0.7], ['Récord de turistas', ['hotel'], null, 1.4],
+  ['La Patagonia está de moda', null, 'patagonia', 1.35], ['Inundaciones en el Litoral', null, 'nea', 0.7],
+  ['Auge en la región pampeana', null, 'pampa', 1.25], ['Temporal en Cuyo', null, 'cuyo', 0.7],
+];
 const SEASON_SECONDS = 180;       // cada 3 minutos cambia verano ↔ invierno
 const ZONE_NAMES = ['Rural', 'Urbana', 'Céntrica'];
 const LAND_PRICE = [40, 140, 380]; // precio base del terreno por zona
 
 // Construcciones. zones: dónde se pueden hacer (0 rural, 1 urbana, 2 céntrica)
 const BUILDINGS = {
-  campo:    { name: 'Campo',     cost: 120,  inc: 0.45, zones: [0],       trait: 'Escala: +12% por cada campo tuyo pegado (máx. +48%). Sensible al clima.' },
+  campo:    { name: 'Campo',     cost: 300,  inc: 0.55, zones: [0],       trait: 'Escala: +12% por cada campo tuyo pegado (máx. +48%). Sensible al clima.' },
   vinedo:   { name: 'Viñedo',    cost: 900,  inc: 1.6,  zones: [0],       regions: ['cuyo', 'noa', 'patagonia'], trait: 'Añejamiento: rinde +3% por minuto desde que lo construís, hasta ×3. Solo en Cuyo, NOA y Patagonia.' },
   casa:     { name: 'Casa',      cost: 350,  inc: 1.1,  zones: [1, 2],    trait: 'Estable: su alquiler no depende del mercado de la ciudad.' },
   bar:      { name: 'Bar',       cost: 800,  inc: 1.8,  zones: [1, 2],    trait: 'Clientela: +15% por cada casa, edificio, oficina u hotel vecino (de cualquiera).' },
-  fabrica:  { name: 'Fábrica',   cost: 2200, inc: 7.5,  zones: [0, 1],    trait: 'Industria: rinde mucho pero le baja 15% la renta a construcciones ajenas pegadas.' },
-  edificio: { name: 'Edificio',  cost: 3200, inc: 9.5,  zones: [2],       trait: 'Densidad: solo en zona céntrica. Valoriza la ciudad el doble al construirlo.' },
+  fabrica:  { name: 'Fábrica',   cost: 2200, inc: 6,  zones: [0, 1],    trait: 'Industria: rinde mucho pero le baja 15% la renta a construcciones ajenas pegadas.' },
+  edificio: { name: 'Edificio',  cost: 3200, inc: 9,  zones: [2],       trait: 'Densidad: solo en zona céntrica. Valoriza la ciudad el doble al construirlo.' },
   oficinas: { name: 'Oficinas',  cost: 5200, inc: 13,   zones: [2],       trait: 'Especulativa: renta × índice² de la ciudad. Gana mucho en auge, sufre en crisis.' },
-  hotel:    { name: 'Hotel',     cost: 2600, inc: 4.5,    zones: [0, 1, 2], tourist: true, trait: 'Turismo: solo en ciudades turísticas. ×3 en temporada alta, ×0.6 fuera de temporada.' },
+  hotel:    { name: 'Hotel',     cost: 2600, inc: 4,    zones: [0, 1, 2], tourist: true, trait: 'Turismo: solo en ciudades turísticas. ×3 en temporada alta, ×0.6 fuera de temporada.' },
 };
 const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
 
@@ -56,9 +70,13 @@ class Game {
     this.boost = cities.map(() => 0);
     this.history = cities.map(() => [1]);
     this.coHist = new Map();      // playerId -> historial del precio de su acción
+    this.coTrend = {}; this.mood = {};
     this.prem = new Map();        // playerId -> prima de mercado (presión de compra/venta)
     this.byGoogle = new Map();    // google sub -> playerId
-    this.agro = 1;                // clima nacional para campos
+    this.active = [];             // eventos en curso
+    this.trend = cities.map(() => 0); this.trendLeft = cities.map(() => 0);
+    this.heat = cities.map(() => 0); this.bubble = cities.map(() => 0);
+    this.endLeft = null; this.podium = null;
     this.players = new Map(); this.byToken = new Map();
     this.owned = new Map();       // playerId -> Set(cellIndex)
     this.offers = new Map();
@@ -105,11 +123,13 @@ class Game {
     if (t !== 'casa') inc *= idx;
     if (t === 'oficinas') inc *= idx;
     const nb = this.neighbors(i);
-    if (t === 'campo') { let n = 0; for (const j of nb) if (this.btype[j] === 'campo' && this.owner[j] === this.owner[i]) n++; inc *= (1 + 0.12 * Math.min(4, n)) * this.agro; }
+    if (t === 'campo') { let n = 0; for (const j of nb) if (this.btype[j] === 'campo' && this.owner[j] === this.owner[i]) n++; inc *= 1 + 0.12 * Math.min(4, n); }
     if (t === 'vinedo') inc *= Math.min(3, 1 + 0.03 * (this.time - this.builtAt[i]) / 60);
     if (t === 'bar') { let n = 0; for (const j of nb) if (PEOPLE.has(this.btype[j])) n++; inc *= 1 + 0.15 * n; }
     if (t === 'hotel') inc *= this.map.cities[k].season === this.season() ? 3 : 0.6;
     for (const j of nb) if (this.btype[j] === 'fabrica' && this.owner[j] !== this.owner[i]) inc *= 0.85;
+    const reg = cell.region === 'andes' ? (cell.lat < -39 ? 'patagonia' : 'cuyo') : cell.region;
+    for (const e of this.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region === reg)) inc *= e.mult;
     return inc;
   }
   playerIncome(pl) {
@@ -127,7 +147,7 @@ class Game {
   coPrice(id) {
     const pl = this.players.get(id); if (!pl) return 0;
     const base = (this.assets(pl) + CO_PE * this.propIncome(pl)) / CO_SHARES;
-    return Math.max(0.5, base * (1 + (this.prem.get(id) || 0)));
+    return Math.max(0.5, base * (1 + (this.prem.get(id) || 0)) * (this.mood[id] || 1));
   }
   float(id) { let n = 0; for (const p of this.players.values()) n += (p.stocks && p.stocks[id]) || 0; return n; }
   worth(pl) {
@@ -141,7 +161,7 @@ class Game {
     this.owner[i] = id; if (id) this.ownedBy(id).add(i);
     this.changed.add(i);
   }
-  bump(k, pct) { this.idx[k] = clamp(this.idx[k] * (1 + pct), 0.3, 6); }
+  bump(k, pct) { const next = clamp(this.idx[k] * (1 + pct), 0.1, 8); this.heat[k] += Math.log(next / this.idx[k]); this.idx[k] = next; }
   cityBumpFor(i, base) { const z = this.map.cells[i].zone; return base * (z === 2 ? 1 : z === 1 ? 0.6 : 0.2) / Math.sqrt(this.map.cities[this.map.cells[i].city].w); }
 
   // ── jugadores ──
@@ -181,7 +201,8 @@ class Game {
   sell(pl, i) {
     if (this.owner[i] !== pl.id) return 'No es tuya';
     pl.money += this.value(i) * SELL_RATIO; this.setOwner(i, null);
-    this.bump(this.map.cells[i].city, -this.cityBumpFor(i, 0.01));
+    const b = this.cityBumpFor(i, 0.012);
+    this.bump(this.map.cells[i].city, 1 / (1 + b) - 1);
     return null;
   }
   build(pl, i, type) {
@@ -212,10 +233,15 @@ class Game {
   fund(pl, k, qty) {
     if (!this.map.cities[k]) return 'Ciudad inválida';
     qty = Math.trunc(qty); if (!qty || Math.abs(qty) > 1000) return 'Cantidad inválida';
-    const price = SHARE_BASE * this.idx[k];
-    if (qty > 0) { if (pl.money < price * qty) return 'No te alcanza la plata'; pl.money -= price * qty; pl.shares[k] = (pl.shares[k] || 0) + qty; }
-    else { const have = pl.shares[k] || 0; if (have < -qty) return 'No tenés tantas cuotas'; pl.money += price * -qty; pl.shares[k] = have + qty; if (!pl.shares[k]) delete pl.shares[k]; }
-    this.bump(k, 0.0012 * qty / Math.sqrt(this.map.cities[k].w));
+    // El precio se mueve mientras operás: se cobra el promedio exacto del recorrido
+    const a = SHARE_IMPACT / Math.sqrt(this.map.cities[k].w), p0 = this.idx[k], p1 = p0 * Math.exp(a * qty);
+    const total = SHARE_BASE * (p1 - p0) / a, have = pl.shares[k] || 0;
+    if (qty > 0 && pl.money < total) return 'No te alcanza la plata (el precio sube al comprar)';
+    if (qty < 0 && have < -qty) return 'No tenés tantas cuotas';
+    if (p1 > 8 || p1 < 0.1) return 'El mercado no aguanta una operación tan grande';
+    pl.money -= qty > 0 ? total : total * (1 - SHARE_FEE);
+    pl.shares[k] = have + qty; if (!pl.shares[k]) delete pl.shares[k];
+    this.idx[k] = p1; this.heat[k] += a * qty;
     return null;
   }
 
@@ -228,17 +254,17 @@ class Game {
     pl.stocks = pl.stocks || {};
     const have = pl.stocks[co] || 0, price = this.coPrice(co);
     const prem = this.prem.get(co) || 0;
+    // precio promedio exacto del recorrido: comprar y vender al toque no da ganancia
+    const next = prem + CO_IMPACT * qty;
+    if (next < -0.6 || next > 2) return 'El mercado no aguanta una operación tan grande';
+    const total = price * qty * (1 + CO_IMPACT * qty / (2 * (1 + prem)));
     if (qty > 0) {
       if (have + qty > CO_MAX_PER_PLAYER) return `Máximo ${CO_MAX_PER_PLAYER} acciones por inmobiliaria`;
       if (this.float(co) + qty > CO_SHARES - 100) return 'No quedan acciones disponibles';
-      const cost = price * qty * (1 + CO_IMPACT * qty / 2);
-      if (pl.money < cost) return 'No te alcanza la plata';
-      pl.money -= cost; pl.stocks[co] = have + qty;
-    } else {
-      if (have < -qty) return 'No tenés tantas acciones';
-      const got = price * -qty * (1 + CO_IMPACT * qty / 2);
-      pl.money += got; pl.stocks[co] = have + qty; if (!pl.stocks[co]) delete pl.stocks[co];
-    }
+      if (pl.money < total) return 'No te alcanza la plata';
+    } else if (have < -qty) return 'No tenés tantas acciones';
+    pl.money -= qty > 0 ? total : total * (1 - SHARE_FEE);
+    pl.stocks[co] = have + qty; if (!pl.stocks[co]) delete pl.stocks[co];
     this.prem.set(co, clamp(prem + CO_IMPACT * qty, -0.6, 2));
     if (Math.abs(qty) >= 50) this.toast(`${pl.name} ${qty > 0 ? 'compró' : 'vendió'} ${Math.abs(qty)} acciones de ${target.name}`);
     if (qty > 0) this.toast(`${pl.name} invirtió en tu inmobiliaria (${qty} acciones)`, target.id);
@@ -274,7 +300,9 @@ class Game {
 
   // ── paso del tiempo (1 vez por segundo) ──
   tick() {
+    if (this.podium) return;
     this.time++;
+    this.checkEnd();
     const prevSeason = this.season();
     const incs = new Map();
     for (const pl of this.players.values()) { const inc = this.playerIncome(pl); incs.set(pl.id, inc); pl.money += inc; }
@@ -283,10 +311,16 @@ class Game {
       const owner = this.players.get(co); if (!owner) continue;
       pl.money += (incs.get(co) - (owner.online ? BASE_INCOME : 0)) * CO_DIVIDEND * n / CO_SHARES;
     }
-    for (const [id, p] of this.prem) this.prem.set(id, p * 0.992);
+    for (const [id, p] of this.prem) this.prem.set(id, p * 0.998);
+    for (const id of this.players.keys()) { // humor del mercado: tendencias largas
+      let c = this.coTrend[id];
+      if (!c || --c.left <= 0) c = this.coTrend[id] = { left: 300 + Math.floor(Math.random() * 600), rate: (Math.random() < 0.5 ? -1 : 1) * (0.06 + Math.random() * 0.1) / 600 };
+      const v = this.mood[id] || 1;
+      this.mood[id] = clamp(v * (1 + c.rate) + (1 - v) * 0.0004, 0.5, 1.8);
+    }
     if (this.time % 2 === 0) for (const id of this.players.keys()) {
       let h = this.coHist.get(id); if (!h) this.coHist.set(id, h = []);
-      h.push(Math.round(this.coPrice(id) * 100) / 100); if (h.length > 180) h.shift();
+      h.push(Math.round(this.coPrice(id) * 100) / 100); if (h.length > 300) h.shift();
     }
 
     // mercado por ciudad: el "valor justo" sube con la demanda de los jugadores
@@ -299,23 +333,41 @@ class Game {
     cities.forEach((ct, k) => {
       const cellsU = Math.max(1, ct.cells);
       const target = 1 + 0.7 * ownedU[k] / cellsU + 0.35 * Math.min(2, built[k] / cellsU) + 0.0006 * holders[k] / Math.sqrt(ct.w) + this.boost[k];
-      const noise = (Math.random() - 0.5) * 0.008;
-      this.idx[k] = clamp(this.idx[k] * (1 + noise) + (target - this.idx[k]) * 0.012, 0.3, 6);
-      this.boost[k] *= 0.988;
-      const h = this.history[k]; h.push(Math.round(this.idx[k] * 1000) / 1000); if (h.length > 180) h.shift();
+      if (--this.trendLeft[k] <= 0) { // tendencia de 5 a 15 minutos, 6% a 16% cada 10 min
+        this.trendLeft[k] = 300 + Math.floor(Math.random() * 600);
+        this.trend[k] = (Math.random() < 0.5 ? -1 : 1) * (0.06 + Math.random() * 0.1) / 600;
+      }
+      let move = this.trend[k];
+      this.heat[k] *= 0.995;
+      if (this.bubble[k] === 0 && this.heat[k] > 0.15) {
+        this.bubble[k] = 300;
+        this.events.push({ t: 'news', up: true, pct: 0, text: `Fiebre inversora en ${ct.name}: ¿es una burbuja?` });
+      }
+      if (this.bubble[k] > 0) {
+        this.bubble[k]--;
+        move = this.bubble[k] > 120 ? 0.0005 : -0.0025; // 3 min sube, 2 min se desploma
+        if (this.bubble[k] === 120) this.events.push({ t: 'news', up: false, pct: -26, text: `Explotó la burbuja en ${ct.name}` });
+        if (this.bubble[k] === 0) this.heat[k] = 0;
+      }
+      this.idx[k] = clamp(this.idx[k] * (1 + move) + (target - this.idx[k]) * 0.0004 + this.boost[k] * 0.001, 0.1, 8);
+      this.boost[k] *= 0.998;
+      const h = this.history[k]; h.push(Math.round(this.idx[k] * 1000) / 1000); if (h.length > 600) h.shift();
     });
-    this.agro += (1 - this.agro) * 0.01;
+    this.active = this.active.filter(e => --e.left > 0);
 
     if (--this.nextNews <= 0) {
-      this.nextNews = 30 + Math.floor(Math.random() * 40);
-      if (Math.random() < 0.25) {
-        const good = Math.random() < 0.5;
-        this.agro = good ? 1.6 : 0.5;
-        this.events.push({ t: 'news', up: good, pct: good ? 60 : -50, text: good ? 'Cosecha récord en todo el país: los campos rinden más' : 'Sequía histórica: los campos rinden la mitad' });
+      this.nextNews = 60 + Math.floor(Math.random() * 60);
+      if (Math.random() < 0.5 && this.active.length < 3) {
+        const [name, types, region, mult] = EVENTS[Math.floor(Math.random() * EVENTS.length)];
+        if (!this.active.some(e => e.name === name)) {
+          const left = 240 + Math.floor(Math.random() * 180), pct = Math.round((mult - 1) * 100);
+          this.active.push({ name, types, region, mult, left });
+          this.events.push({ t: 'news', up: mult > 1, pct, text: `${name}: cambia la renta por ${Math.round(left / 60)} min` });
+        }
       } else {
-        const k = Math.floor(Math.random() * cities.length), up = Math.random() < 0.55;
-        const pct = (0.05 + Math.random() * 0.13) * (up ? 1 : -1);
-        this.boost[k] += pct; this.bump(k, pct / 2);
+        const k = Math.floor(Math.random() * cities.length), up = Math.random() < 0.5;
+        const pct = (0.04 + Math.random() * 0.08) * (up ? 1 : -1);
+        this.boost[k] += pct; this.idx[k] *= 1 + pct / 3;
         const list = up ? NEWS_CITY_UP : NEWS_CITY_DOWN;
         this.events.push({ t: 'news', city: k, up, pct: Math.round(pct * 100), text: list[Math.floor(Math.random() * list.length)].replace('{c}', cities[k].name) });
       }
@@ -324,6 +376,21 @@ class Game {
 
     const now = Date.now();
     for (const [id, o] of this.offers) if (o.expires < now) this.offers.delete(id);
+  }
+
+  checkEnd() {
+    if (this.endLeft === null) {
+      let n = 0; for (const s of this.owned.values()) n += s.size;
+      if (n < this.N * FILL_TO_END) return;
+      this.endLeft = EXTRA_SECONDS; this.toast('¡Mapa lleno! Arranca el tiempo extra');
+    } else if (--this.endLeft <= 0) {
+      this.podium = [...this.players.values()].map(p => ({ name: p.name, worth: Math.round(this.worth(p)) })).sort((a, b) => b.worth - a.worth).slice(0, 3);
+    }
+  }
+  reset() { // partida nueva, mismos jugadores
+    const old = [...this.players.values()], seq = this.seq, fresh = new Game();
+    Object.assign(this, fresh, { map: this.map, seq });
+    for (const p of old) { this.players.set(p.id, { ...p, money: START_MONEY, shares: {}, stocks: {} }); this.byToken.set(p.token, p.id); if (p.google) this.byGoogle.set(p.google, p.id); }
   }
 
   // ── mensajes a los clientes ──
@@ -345,17 +412,19 @@ class Game {
       income: r2(this.playerIncome(pl)), worth: Math.round(this.worth(pl)), shares: pl.shares, stocks: pl.stocks || {}, parcels: this.ownedBy(pl.id).size,
       price: r2(this.coPrice(pl.id)), float: this.float(pl.id),
     }));
-    return { players, idx: this.idx.map(v => Math.round(v * 10000) / 10000), agro: r2(this.agro), season: this.season(), time: this.time };
+    return { players, idx: this.idx.map(v => Math.round(v * 10000) / 10000), active: this.active, endLeft: this.endLeft, podium: this.podium, season: this.season(), time: this.time };
   }
 
   // ── guardar / cargar partida ──
   save() {
     const cells = []; for (let i = 0; i < this.N; i++) if (this.owner[i] || this.btype[i]) cells.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
-    return { v: 3, N: this.N, seq: this.seq, time: this.time, agro: this.agro, idx: this.idx, boost: this.boost, history: this.history, prem: Object.fromEntries(this.prem), coHist: Object.fromEntries(this.coHist), players: [...this.players.values()].map(p => ({ ...p, online: false })), cells };
+    return { v: 4, N: this.N, seq: this.seq, time: this.time, active: this.active, trend: this.trend, trendLeft: this.trendLeft, heat: this.heat, bubble: this.bubble, endLeft: this.endLeft, podium: this.podium, coTrend: this.coTrend, mood: this.mood, idx: this.idx, boost: this.boost, history: this.history, prem: Object.fromEntries(this.prem), coHist: Object.fromEntries(this.coHist), players: [...this.players.values()].map(p => ({ ...p, online: false })), cells };
   }
   load(s) {
-    if (![2, 3].includes(s.v) || s.N !== this.N) { console.log('Partida guardada incompatible con este mapa: empiezo de cero.'); return; }
-    this.seq = s.seq; this.time = s.time; this.agro = s.agro; this.idx = s.idx; this.boost = s.boost;
+    // v2 → v3: los campos nuevos quedan con su valor inicial. Nunca se pisa una partida que no se entiende.
+    if (![2, 3, 4].includes(s.v) || s.N !== this.N) throw new Error('Partida incompatible con este mapa');
+    for (const f of ['active', 'trend', 'trendLeft', 'heat', 'bubble', 'endLeft', 'podium', 'coTrend', 'mood']) if (s[f] !== undefined) this[f] = s[f];
+    this.seq = s.seq; this.time = s.time; this.idx = s.idx; this.boost = s.boost;
     if (s.history && s.history.length === this.history.length) this.history = s.history;
     for (const [id, v] of Object.entries(s.prem || {})) this.prem.set(id, v);
     for (const [id, h] of Object.entries(s.coHist || {})) this.coHist.set(id, h);

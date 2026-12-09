@@ -9,7 +9,8 @@ const fs = require('fs');
 const path = require('path');
 
 const FILE = path.join(__dirname, 'data', 'partida.json');
-const DB_URL = process.env.DATABASE_URL;
+// borra espacios y caracteres invisibles que se cuelan al copiar y pegar
+const DB_URL = (process.env.DATABASE_URL || '').replace(/[\s'"\u200B-\u200D\uFEFF]/g, '');
 let pool = null;
 
 async function init() {

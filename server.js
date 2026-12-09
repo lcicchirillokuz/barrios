@@ -88,6 +88,12 @@ function attach() {
       if (m.t === 'ping') return;
       const pl = game.players.get(sockets.get(ws));
       if (!pl) return;
+      if (game.podium) {
+        if (m.t !== 'reset') return;
+        game.reset(); await storage.save(game.save());
+        for (const [s, id] of sockets) if (id) { const p = game.players.get(id); p.online = true; send(s, { ...game.initFor(p), fresh: true }); }
+        return;
+      }
       let err = null;
       const i = Number(m.cell);
       switch (m.t) {

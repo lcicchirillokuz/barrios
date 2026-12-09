@@ -13,7 +13,7 @@ Hecho solo con **JavaScript, HTML, CSS y Three.js** (el servidor también es Jav
    ```
 4. Abrí http://localhost:3000
 
-La partida se guarda sola en `data/partida.json` cada 15 segundos y al cerrar con Ctrl+C. Para empezar de cero, borrá la carpeta `data`.
+La partida se guarda en Postgres si existe `DATABASE_URL` (Neon); si no, en `data/partida.json`.
 
 ### Jugar con amigos
 - **Mismo wifi:** con `npm start` corriendo, escribí `ipconfig` en otra consola, copiá la "Dirección IPv4" y tus amigos abren `http://ESA-IP:3000`. Si Windows pregunta por el firewall, permití Node.
@@ -48,6 +48,8 @@ La partida se guarda sola en `data/partida.json` cada 15 segundos y al cerrar co
 - Ranking por patrimonio: efectivo + parcelas + cuotas.
 
 **Controles:** arrastrar = mover · clic derecho = girar · rueda = zoom · WASD/flechas · clic en el minimapa para viajar · Esc para cerrar el panel.
+
+**v0.3:** tendencias de mercado de ~10% cada 10 min, burbujas, eventos temporales por tipo y región, cuotas con precio que se mueve al operar (2% de comisión al vender), y final con podio 10 min después de llenarse el mapa (`FILL_TO_END` y `EXTRA_SECONDS` en `game.js`).
 
 ## Archivos
 - `server.js` – servidor web + WebSocket + login con Google
