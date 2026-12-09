@@ -7,15 +7,12 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 const { Game } = require('./game');
-const { isAdminGoogleIdentity, verifiedGoogleIdentity } = require('./google-auth');
 const storage = require('./storage');
 
 const PORT = process.env.PORT || 3000;
 // ID de cliente OAuth de Google (es público, no es secreto). Si está vacío, se juega como invitado.
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID ?? '1027293263973-mhjo6mb56qsisn7r2d4p15pin04a31fl.apps.googleusercontent.com';
 const LOGIN_REQUIRED = !!GOOGLE_CLIENT_ID && !GOOGLE_CLIENT_ID.startsWith('__') && process.env.ALLOW_GUESTS !== '1';
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-const ADMIN_ENABLED = !!ADMIN_EMAIL && LOGIN_REQUIRED;
 
 // Todo está en la raíz del proyecto; solo se sirven estos archivos al navegador.
 const PUB = __dirname;
@@ -50,7 +47,13 @@ async function verifyGoogle(credential) {
   try {
     const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(credential));
     if (!r.ok) return null;
-    return verifiedGoogleIdentity(await r.json(), GOOGLE_CLIENT_ID);
+    const info = await r.json();
+    const expiresAt = Number(info.exp) * 1000;
+    if (info.aud !== GOOGLE_CLIENT_ID) return null;
+    if (!['accounts.google.com', 'https://accounts.google.com'].includes(info.iss)) return null;
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+    if (String(info.email_verified).toLowerCase() !== 'true' || !info.sub) return null;
+    return { sub: info.sub, given: info.given_name || (info.name || '').split(' ')[0] || '' };
   } catch (e) { console.error('Google tokeninfo falló:', e.message); return null; }
 }
 
@@ -65,25 +68,15 @@ async function handleJoin(ws, m) {
   let pl = null;
   // 1) reconexión con la sesión guardada en el navegador
   if (m.token) pl = game.resume(m.token);
-  if (pl && ADMIN_ENABLED && !pl.googleEmail) {
-    if (!m.credential) return send(ws, { t: 'auth', ok: false, text: 'Volvé a iniciar sesión con Google para validar tu cuenta.' });
-    const g = await verifyGoogle(m.credential);
-    if (!g || g.sub !== pl.googleSub) return send(ws, { t: 'auth', ok: false, text: 'Iniciá sesión con la misma cuenta de Google vinculada a esta partida.' });
-    pl.googleEmail = g.email;
-  }
   // 2) inicio de sesión con Google
   if (!pl && m.credential && LOGIN_REQUIRED) {
     const g = await verifyGoogle(m.credential);
     if (!g) return send(ws, { t: 'auth', ok: false, text: 'No pude verificar tu cuenta de Google. Probá de nuevo.' });
-    pl = game.joinGoogle(g.sub, m.name || g.given, g.email);
+    pl = game.joinGoogle(g.sub, m.name || g.given);
   }
   // 3) invitado (solo si no hace falta Google, p. ej. jugando en tu compu)
   if (!pl && !LOGIN_REQUIRED) pl = game.joinGuest(m.name);
   if (!pl) return send(ws, { t: 'auth', ok: false, text: 'Iniciá sesión con Google para jugar.' });
-  pl.isAdmin = ADMIN_ENABLED && isAdminGoogleIdentity(
-    pl.googleEmail ? { email: pl.googleEmail, emailVerified: true } : null,
-    ADMIN_EMAIL,
-  );
   if (m.name && String(m.name).trim()) pl.name = String(m.name).trim().slice(0, 18);
   pl.online = true;
   sockets.set(ws, pl.id);
@@ -102,20 +95,14 @@ function attach() {
       if (!pl) return;
       if (game.podium) {
         if (m.t !== 'reset') return;
-        const err = game.reset(pl);
-        if (err) { send(ws, { t: 'error', text: err }); return; }
+        game.reset();
         await storage.save(game.save());
         for (const [s, id] of sockets) if (id) { const p = game.players.get(id); p.online = true; send(s, { ...game.initFor(p), fresh: true }); }
-        return;
-      }
-      if (!game.started && m.t !== 'start') {
-        send(ws, { t: 'error', text: 'La partida todavía no comenzó' });
         return;
       }
       let err = null;
       const i = Number(m.cell);
       switch (m.t) {
-        case 'start': err = game.start(pl); break;
         case 'buy': err = game.buy(pl, i); break;
         case 'sell': err = game.sell(pl, i); break;
         case 'build': err = game.build(pl, i, m.type); break;

@@ -160,8 +160,7 @@ select { font: inherit; padding: 9px; border-radius: 11px; border: 1px solid var
 .auction-built { color: var(--up); font-size: 11px; font-weight: 700; }
 .auction-stats { margin: 10px 0; }
 .auction-stats .stat b { font-size: 13px; }
-.start-card { align-items: center; text-align: center; }
-.start-card h2, .auction-notice-card h2 { font-size: 20px; letter-spacing: -.03em; }
+.auction-notice-card h2 { font-size: 20px; letter-spacing: -.03em; }
 .start-icon { font-size: 34px; }
 .auction-notice { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 18px; pointer-events: none; }
 .auction-notice-card { position: relative; width: min(390px, 94vw); padding: 26px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; pointer-events: auto; animation: rise .3s ease; }

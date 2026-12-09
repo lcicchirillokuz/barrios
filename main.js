@@ -14,7 +14,7 @@ const REGION = { pampa: 'Región pampeana', nea: 'Litoral / NEA', noa: 'Noroeste
 const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel', 'hotel_especial']);
 
 const S = {
-  ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false, started: false, isAdmin: false,
+  ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false,
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
   players: new Map(), idx: [], history: [], active: [], auctions: [], season: 'verano', time: 0, dayPhase: 0,
   sel: null, selCity: null, pendingOffer: null,
@@ -52,7 +52,7 @@ function handle(m) {
 }
 
 function init(m) {
-  S.you = m.you; S.token = m.token; S.credential = null; S.isAdmin = !!m.isAdmin; localStorage.setItem('barrios_token', m.token);
+  S.you = m.you; S.token = m.token; S.credential = null; localStorage.setItem('barrios_token', m.token);
   if (!S.ready) {
     S.map = m.map; S.provinces = m.map.provinces; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history; S.coHist = m.coHist || {};
     const N = m.map.c.length;
@@ -76,7 +76,7 @@ let lastColors = '';
 function applyState(m) {
   const previousAuctions = S.auctions;
   S.players = new Map(m.players.map(p => [p.id, p]));
-  S.idx = m.idx; S.active = m.active; S.auctions = m.auctions || []; S.started = !!m.started; showEnd(m); showStartState();
+  S.idx = m.idx; S.active = m.active; S.auctions = m.auctions || []; showEnd(m);
   if (S.ready) for (const auction of S.auctions) {
     const previous = previousAuctions.find(item => item.id === auction.id);
     if (previous?.status === 'upcoming' && auction.status === 'open') showAuctionNotice(auction);
@@ -106,16 +106,6 @@ function showEnd({ endLeft, podium }) {
     el.className = 'card'; el.style.cssText = 'position:fixed;top:70px;left:50%;transform:translateX(-50%);padding:8px 14px;font-weight:700;z-index:20';
     el.textContent = `⏳ Termina en ${Math.floor(endLeft / 60)}:${String(endLeft % 60).padStart(2, '0')}`;
   } else el.className = 'hidden';
-}
-function showStartState() {
-  const overlay = $('#startOverlay');
-  if (!overlay || S.started) { overlay?.classList.add('hidden'); return; }
-  overlay.classList.remove('hidden');
-  $('#startTitle').textContent = 'La partida todavía no comenzó';
-  $('#startText').textContent = S.isAdmin
-    ? 'Cuando estés listo, iniciá la partida. El reloj y la primera subasta empezarán a avanzar.'
-    : 'Esperando a que el administrador inicie la partida.';
-  $('#startBtn').classList.toggle('hidden', !S.isAdmin);
 }
 function showAuctionNotice(auction) {
   const notice = $('#auctionNotice');
@@ -690,7 +680,6 @@ fetch('/config').then(r => r.json()).then(cfg => {
   }
 }).catch(() => {});
 $('#logoutBtn').onclick = () => { localStorage.removeItem('barrios_token'); try { google.accounts.id.disableAutoSelect(); } catch {} location.reload(); };
-$('#startBtn').onclick = () => send({ t: 'start' });
 $('#auctionNoticeClose').onclick = hideAuctionNotice;
 $('#albumBtn')?.addEventListener('click', () => { S.view = S.view === 'album' ? null : 'album'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); });
 $('#auctionsBtn').onclick = () => { S.view = S.view === 'auctions' ? null : 'auctions'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); };

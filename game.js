@@ -88,7 +88,7 @@ class Game {
     this.auctions = makeAuctions(this.map);
     this.specialByCell = new Map(this.auctions.map(auction => [auction.cell, auction]));
     this.time = 0;
-    this.started = false;
+    this.started = true;
     this.nextNews = 45;
     this.endLeft = null;
     this.podium = null;
@@ -208,12 +208,12 @@ class Game {
   }
 
   // ── Jugadores y sesión ──
-  makePlayer(name, googleSub = null, googleEmail = null) {
+  makePlayer(name, googleSub = null) {
     const id = 'p_' + crypto.randomBytes(4).toString('hex');
     const token = crypto.randomBytes(16).toString('hex');
     const color = COLORS[this.players.size % COLORS.length];
     const pl = {
-      id, token, googleSub, googleEmail, name: (name || 'Inmobiliaria').slice(0, 18), color,
+      id, token, googleSub, name: (name || 'Inmobiliaria').slice(0, 18), color,
       money: CFG.startMoney, shares: {}, stocks: {}, stockMult: 1, online: true,
       parcels: 0, income: 0, worth: CFG.startMoney, price: 10, float: 0,
     };
@@ -225,24 +225,15 @@ class Game {
   }
 
   resume(token) { const id = this.tokens.get(token); return id ? this.players.get(id) : null; }
-  joinGoogle(sub, name, email) {
+  joinGoogle(sub, name) {
     const ex = this.googleMap.get(sub);
     if (ex && this.players.has(ex)) {
-      const player = this.players.get(ex);
-      if (email) player.googleEmail = email;
-      return player;
+      return this.players.get(ex);
     }
-    return this.makePlayer(name, sub, email);
+    return this.makePlayer(name, sub);
   }
   joinGuest(name) { return this.makePlayer(name || 'Inmobiliaria #' + (this.players.size + 1)); }
   leave(id) { const p = this.players.get(id); if (p) p.online = false; }
-
-  start(pl) {
-    if (!pl.isAdmin) return 'No tenés permiso para iniciar la partida';
-    if (this.started) return 'La partida ya comenzó';
-    this.started = true;
-    return null;
-  }
 
   // ── Acciones ──
   buy(pl, i) {
@@ -440,7 +431,7 @@ class Game {
 
   // ── Simulación por segundo ──
   tick() {
-    if (!this.started || this.podium) return;
+    if (this.podium) return;
     this.time++;
 
     // Vencimiento de noticias y ofertas
@@ -597,7 +588,7 @@ class Game {
       province: cells.map(x => x.province), provinces: PROVINCES,
     };
     return {
-      t: 'init', you: pl.id, token: pl.token, isAdmin: !!pl.isAdmin,
+      t: 'init', you: pl.id, token: pl.token,
       map: mapPack, cities, buildings: BUILDINGS, cfg: CFG,
       history: this.history, coHist: this.coHist, owned,
       ...this.snapshot(),
@@ -614,10 +605,12 @@ class Game {
   load(s) {
     if (!s) return;
     this.time = s.time || 0;
-    this.started = s.started === undefined ? false : !!s.started;
+    this.started = true;
     if (Array.isArray(s.idx) && s.idx.length === this.idx.length) this.idx = s.idx;
     for (const p of (s.players || [])) {
       p.online = false; p.stocks = p.stocks || {}; p.shares = p.shares || {}; p.stockMult = p.stockMult || 1;
+      delete p.googleEmail;
+      delete p.isAdmin;
       this.players.set(p.id, p);
       this.tokens.set(p.token, p.id);
       if (p.googleSub) this.googleMap.set(p.googleSub, p.id);
@@ -642,8 +635,7 @@ class Game {
     this.recalc();
   }
 
-  reset(pl) {
-    if (!pl || !pl.isAdmin) return 'Solo el administrador puede iniciar una partida nueva';
+  reset() {
     const N = this.map.cells.length, C = this.map.cities.length;
     this.owner = new Array(N).fill(null); this.btype = new Array(N).fill(null);
     this.level = new Uint8Array(N); this.builtAt = new Float64Array(N);
@@ -652,12 +644,11 @@ class Game {
     this.active = []; this.offers = []; this.dirty.clear();
     this.auctions = makeAuctions(this.map);
     this.specialByCell = new Map(this.auctions.map(auction => [auction.cell, auction]));
-    this.time = 0; this.started = false; this.endLeft = null; this.podium = null; this.ownV++;
+    this.time = 0; this.started = true; this.endLeft = null; this.podium = null; this.ownV++;
     for (const p of this.players.values()) {
       Object.assign(p, { money: CFG.startMoney, shares: {}, stocks: {}, stockMult: 1, parcels: 0, income: 0, worth: CFG.startMoney, price: 10, float: 0 });
       this.coHist[p.id] = [10];
     }
-    return null;
   }
 }
 

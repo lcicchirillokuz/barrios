@@ -8,7 +8,6 @@ Hecho solo con **JavaScript, HTML, CSS y Three.js** (el servidor también es Jav
 2. Descomprimí el zip, abrí la carpeta `barrios`, escribí `cmd` en la barra de direcciones y Enter.
 3. En la consola:
    ```
-   set "ADMIN_EMAIL=tu-cuenta-de-Google@gmail.com"
    npm install
    npm start
    ```
@@ -20,9 +19,9 @@ La partida se guarda en Postgres si existe `DATABASE_URL` (Neon); si no, en `dat
 - **Mismo wifi:** con `npm start` corriendo, escribí `ipconfig` en otra consola, copiá la "Dirección IPv4" y tus amigos abren `http://ESA-IP:3000`. Si Windows pregunta por el firewall, permití Node.
 - **Por internet:** subí la carpeta a GitHub y creá un "Web Service" gratis en https://render.com (build `npm install`, start `npm start`). Todos entran al link que te da Render.
 
-### Inicio y administración
-- La partida queda pausada hasta que el administrador pulse **Iniciar partida**. El permiso se asigna a una cuenta Google configurando la variable de entorno `ADMIN_EMAIL` en el servidor (en Render: **Environment**). No se guarda ninguna contraseña en el código. Para usar esta función, no actives `ALLOW_GUESTS=1`.
-- La primera subasta abre después de 1 hora de juego; las siguientes, cada 100 minutos. Tras iniciar, la cuenta administradora no recibe otros controles administrativos.
+### Inicio de partida
+- La partida comienza automáticamente al conectarse al servidor y continúa desde el estado guardado. No necesita cuenta ni configuración de administrador.
+- La primera subasta abre después de 1 hora de juego; las siguientes, cada 100 minutos.
 - Para girar la cámara, arrastrá con el botón izquierdo; el botón derecho mueve la vista y la rueda cambia el zoom.
 
 ## Novedades v0.3
