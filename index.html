@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BARRIOS · Bienes raíces argentinos</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    { "imports": {
+      "three": "/vendor/three/build/three.module.js",
+      "three/addons/": "/vendor/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <!-- Pantalla de entrada -->
+  <div id="join" class="overlay">
+    <div class="card join-card">
+      <div class="logo">BARRIOS<span>bienes raíces argentinos</span></div>
+      <p>Abrí tu inmobiliaria. Toda Argentina está en venta, parcela por parcela. Ganás <b>$1 por segundo</b> mientras jugás: comprá, construí y especulá en la <b>bolsa</b> con ciudades y con las inmobiliarias de tus amigos. Lo que hacen todos mueve el mercado.</p>
+      <input id="nameInput" maxlength="18" placeholder="Nombre de tu inmobiliaria" autocomplete="off" />
+      <div id="googleBox" class="google-box hidden"><div id="gbtn"></div><small>Tu progreso queda guardado en tu cuenta de Google.</small></div>
+      <button id="joinBtn" class="btn primary big">Entrar a la ciudad</button>
+      <small id="joinStatus"></small>
+    </div>
+  </div>
+
+  <!-- HUD -->
+  <div id="hud" class="hidden">
+    <header class="topbar">
+      <div class="logo small">BARRIOS</div>
+      <div class="money-box">
+        <div id="money" class="money">$0</div>
+        <div id="income" class="income">+$1/s</div>
+      </div>
+      <div class="top-right">
+        <span id="season" class="season"></span>
+        <button id="bolsaBtn" class="btn slim">📈 Bolsa</button>
+        <button id="myBtn" class="btn slim">Mis parcelas</button>
+        <span id="connDot" class="dot on"></span>
+        <span id="youName"></span>
+        <button id="logoutBtn" class="btn slim ghost" title="Cerrar sesión">Salir</button>
+      </div>
+    </header>
+
+    <aside id="players" class="card panel left">
+      <h3>Ranking</h3>
+      <ol id="playerList"></ol>
+      <div class="hint">Patrimonio = efectivo + propiedades + acciones</div>
+      <div class="sep"></div>
+      <canvas id="minimap"></canvas>
+      <div class="hint">Clic en el mapa para viajar · arrastrá para moverte · clic derecho para girar · rueda para zoom · WASD</div>
+    </aside>
+
+    <aside id="detail" class="card panel right hidden"></aside>
+
+    <div id="news" class="news hidden"></div>
+    <div id="toasts"></div>
+
+    <footer class="ticker-wrap">
+      <div id="ticker" class="ticker"></div>
+    </footer>
+  </div>
+
+  <!-- Oferta entrante -->
+  <div id="offerModal" class="overlay hidden">
+    <div class="card offer-card">
+      <h3>Nueva oferta</h3>
+      <p id="offerText"></p>
+      <div class="row">
+        <button id="offerNo" class="btn">Rechazar</button>
+        <button id="offerYes" class="btn primary">Aceptar</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
