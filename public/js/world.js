@@ -197,7 +197,7 @@ export class World {
   constructor(canvas) {
     this.canvas = canvas;
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2('#e9e2d6', 0.0028);
+    //this.scene.fog = new THREE.FogExp2('#e9e2d6', 0.0028);
 
     this.camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.5, 520);
     this.camera.position.set(14, 52, 58);
@@ -479,7 +479,7 @@ export class World {
       this.skyU.top.value.copy(top);
       this.skyU.mid.value.copy(mid);
       this.skyU.bot.value.copy(bot);
-      this.scene.fog.color.copy(mid);
+      //this.scene.fog.color.copy(mid);
     }
   }
 
