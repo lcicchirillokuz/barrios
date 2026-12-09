@@ -38,7 +38,7 @@ const CITIES = [
   { id: 'concordia', name: 'Concordia', lat: -31.39, lon: -58.02, w: 0.6 },
   { id: 'tandil', name: 'Tandil', lat: -37.32, lon: -59.13, w: 0.6, tur: true, season: 'verano' },
   { id: 'sanrafael', name: 'San Rafael', lat: -34.62, lon: -68.33, w: 0.5 },
-  { id: 'Patagones', name: 'Viedma', lat: -40.81, lon: -62.99, w: 0.5 },
+  { id: 'viedma', name: 'Viedma', lat: -40.81, lon: -62.99, w: 0.5 },
   { id: 'bariloche', name: 'Bariloche', lat: -41.13, lon: -71.31, w: 0.9, tur: true, season: 'invierno' },
   { id: 'madryn', name: 'Puerto Madryn', lat: -42.77, lon: -65.04, w: 0.7, tur: true, season: 'verano' },
   { id: 'comodoro', name: 'Comodoro Rivadavia', lat: -45.86, lon: -67.48, w: 0.8 },
@@ -48,6 +48,41 @@ const CITIES = [
   { id: 'iguazu', name: 'Puerto Iguazú', lat: -25.60, lon: -54.57, w: 0.5, tur: true, season: 'verano' },
   { id: 'malvinas', name: 'Puerto Argentino', lat: -51.70, lon: -57.85, w: 0.4 },
 ];
+
+// Provincias: [nombre, región, puntos de referencia lat,lon]. Los límites salen del punto más cercano (aproximados).
+const PROV_DATA = [
+  ['Buenos Aires','pampa','-34.92,-57.95;-38.72,-62.27;-38,-57.55;-37.32,-59.13;-34.59,-60.95;-36,-62.7;-34.4,-59.2;-39,-61.5'],
+  ['CABA','pampa','-34.60,-58.38'],
+  ['Córdoba','pampa','-31.42,-64.18;-33.12,-64.35;-30,-63.5;-32.5,-62.5'],
+  ['Santa Fe','pampa','-31.6,-61;-32.95,-60.65;-29.15,-59.65;-31.25,-61.5'],
+  ['La Pampa','pampa','-36.62,-64.29;-35.66,-63.76;-37,-66.5;-37.8,-65'],
+  ['Entre Ríos','nea','-31.39,-58.02;-33,-58.5;-31.8,-59.8'],
+  ['Corrientes','nea','-27.55,-58.6;-28.5,-57.9;-29.7,-57.1'],
+  ['Misiones','nea','-27.37,-55.9;-25.6,-54.57'],
+  ['Chaco','nea','-27.3,-59.8;-26.8,-60.45'],
+  ['Formosa','nea','-26.18,-58.18;-25.2,-59.9;-24.5,-61.5'],
+  ['Santiago del Estero','noa','-27.79,-64.26;-29,-63.5;-26,-62.5'],
+  ['Tucumán','noa','-26.82,-65.22'],
+  ['Salta','noa','-24.78,-65.41;-23.13,-64.33;-22.5,-63.8;-24.2,-66.3'],
+  ['Jujuy','noa','-24.19,-65.3;-22.1,-65.6'],
+  ['Catamarca','noa','-28.47,-65.78;-27.65,-67'],
+  ['La Rioja','noa','-29.41,-66.86;-29.2,-67.5'],
+  ['San Juan','cuyo','-31.54,-68.53;-30.24,-68.74'],
+  ['Mendoza','cuyo','-32.89,-68.84;-34.62,-68.33;-35.5,-69.5;-33.5,-67.5'],
+  ['San Luis','cuyo','-33.3,-66.34;-33.68,-65.46'],
+  ['Neuquén','patagonia','-38.95,-68.4;-39,-70.05;-40.15,-71.35'],
+  ['Río Negro','patagonia','-40.81,-62.99;-41.13,-71.31;-39.5,-66.8;-40.85,-68.1'],
+  ['Chubut','patagonia','-42.77,-65.04;-45.86,-67.48;-42.9,-71.3;-43.5,-69.5'],
+  ['Santa Cruz','patagonia','-51.62,-69.22;-50.34,-72.26;-47.8,-68.9;-47.5,-70.9'],
+  ['Tierra del Fuego','patagonia','-54.8,-68.3;-53.8,-67.7;-51.7,-57.85'],
+];
+const PROVINCES = PROV_DATA.map(([name, region]) => ({ name, region }));
+const PROV_PTS = []; PROV_DATA.forEach(([, , pts], p) => pts.split(';').forEach(s => { const [la, lo] = s.split(',').map(Number); PROV_PTS.push([la, lo, p]); }));
+function provinceOf(lat, lon) {
+  let best = 0, bd = Infinity;
+  for (const [la, lo, p] of PROV_PTS) { const d = (lat - la) ** 2 + ((lon - lo) * 0.82) ** 2; if (d < bd) { bd = d; best = p; } }
+  return best;
+}
 
 function inRing(x, y, ring) {
   let inside = false;
@@ -115,7 +150,7 @@ function buildMap() {
       if (ratio < bestRatio) { bestRatio = ratio; best = { k, d }; }
     }
     const ct = cityCells[best.k];
-    cell.city = best.k;
+    cell.city = best.k; cell.province = provinceOf(cell.lat, cell.lon);
     cell.zone = best.d <= ct.rC ? 2 : best.d <= ct.rU ? 1 : 0; // 0 rural · 1 urbano · 2 centro
     cell.region = cell.mountain && cell.zone === 0 ? 'andes' : region(cell.lat, cell.lon);
     const n = hash(cell.c, cell.r);
@@ -129,7 +164,7 @@ function buildMap() {
   return { W, H, cells, grid, cities: cityList };
 }
 
-module.exports = { buildMap };
+module.exports = { buildMap, PROVINCES };
 
 if (require.main === module) {
   const m = buildMap();

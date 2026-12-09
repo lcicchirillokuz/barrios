@@ -3,7 +3,7 @@
 //  Reglas del juego (corren en el servidor y las comparten todos)
 //  Todo lo que define el balance está en las constantes de arriba.
 // ─────────────────────────────────────────────────────────────
-const { buildMap } = require('./map');
+const { buildMap, PROVINCES } = require('./map');
 
 const START_MONEY = Number(process.env.START_MONEY) || 300;
 const BASE_INCOME = 1;            // $1 por segundo mientras estás conectado
@@ -14,7 +14,11 @@ const FILL_TO_END = 1;            // fracción del mapa con dueño que dispara e
 const EXTRA_SECONDS = 600;        // tiempo extra antes del podio
 const SHARE_IMPACT = 0.0006;      // cuánto mueve el precio cada cuota
 const SHARE_FEE = 0.02;           // comisión al vender cuotas
+const COSTA = ['caba', 'laplata', 'mdp', 'bahia', 'viedma', 'madryn', 'comodoro', 'gallegos', 'ushuaia', 'malvinas'];
 const EVENTS = [
+  ['Boom turístico', null, null, 2, { tur: true }], ['Fiebre del litio y Vaca Muerta', null, 'noa,patagonia', 1.4],
+  ['Súper Clásico', ['bar'], null, 2], ['Fiesta de la Vendimia', ['vinedo'], null, 2],
+  ['Sudestada', null, null, 0.75, { ids: COSTA }], ['Inflación: la plata quieta pierde valor', null, null, 1, { inflation: true }],
   ['Cosecha récord', ['campo'], null, 1.4], ['Sequía', ['campo','vinedo'], null, 0.6],
   ['Furor por el vino argentino', ['vinedo'], null, 1.6], ['Boom de alquileres', ['casa','edificio'], null, 1.4],
   ['Congelan alquileres', ['casa','edificio'], null, 0.7], ['Mundial: bares llenos', ['bar'], null, 1.7],
@@ -129,8 +133,32 @@ class Game {
     if (t === 'hotel') inc *= this.map.cities[k].season === this.season() ? 3 : 0.6;
     for (const j of nb) if (this.btype[j] === 'fabrica' && this.owner[j] !== this.owner[i]) inc *= 0.85;
     const reg = cell.region === 'andes' ? (cell.lat < -39 ? 'patagonia' : 'cuyo') : cell.region;
-    for (const e of this.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region === reg)) inc *= e.mult;
+    const ct = this.map.cities[k];
+    for (const e of this.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur) && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
+    const o = this.owner[i];
+    if (this.squareBlock(i, o)) inc *= 1.5;                                  // manzana completa 2x2
+    const a = this.albumOf(o); inc *= 1 + (a.routes >= 3 ? 0.3 : a.routes === 2 ? 0.15 : 0); // rutas comerciales
+    if (a.regions.has(PROVINCES[cell.province].region)) inc *= 1.05;           // álbum completo
     return inc;
+  }
+  squareBlock(i, o) {
+    const { W, cells, grid } = this.map, c = cells[i].c, r = cells[i].r;
+    for (const dc of [-1, 0]) for (const dr of [-1, 0]) {
+      let ok = true;
+      for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const j = grid[(r + dr + y) * W + c + dc + x]; if (c + dc + x < 0 || j == null || j < 0 || this.owner[j] !== o) { ok = false; break; } }
+      if (ok) return true;
+    }
+    return false;
+  }
+  // álbum de provincias y rutas comerciales de un jugador (se recalcula como mucho una vez por segundo)
+  albumOf(id) {
+    const key = this.ownV + '|' + this.time; this._alb = this._alb || new Map();
+    let a = this._alb.get(id); if (a && a.key === key) return a;
+    const provs = new Set(), cities = new Set();
+    for (const i of this.ownedBy(id)) { const c = this.map.cells[i]; provs.add(c.province); if (this.btype[i]) cities.add(c.city); }
+    const regions = new Set();
+    for (const reg of new Set(PROVINCES.map(p => p.region))) if (PROVINCES.every((p, n) => p.region !== reg || provs.has(n))) regions.add(reg);
+    a = { key, provs, regions, routes: cities.size }; this._alb.set(id, a); return a;
   }
   playerIncome(pl) {
     let inc = pl.online ? BASE_INCOME : 0;
@@ -159,7 +187,7 @@ class Game {
   setOwner(i, id) {
     if (this.owner[i]) this.ownedBy(this.owner[i]).delete(i);
     this.owner[i] = id; if (id) this.ownedBy(id).add(i);
-    this.changed.add(i);
+    this.changed.add(i); this.ownV = (this.ownV || 0) + 1;
   }
   bump(k, pct) { const next = clamp(this.idx[k] * (1 + pct), 0.1, 8); this.heat[k] += Math.log(next / this.idx[k]); this.idx[k] = next; }
   cityBumpFor(i, base) { const z = this.map.cells[i].zone; return base * (z === 2 ? 1 : z === 1 ? 0.6 : 0.2) / Math.sqrt(this.map.cities[this.map.cells[i].city].w); }
@@ -354,14 +382,15 @@ class Game {
       const h = this.history[k]; h.push(Math.round(this.idx[k] * 1000) / 1000); if (h.length > 600) h.shift();
     });
     this.active = this.active.filter(e => --e.left > 0);
+    if (this.time % 30 === 0 && this.active.some(e => e.inflation)) for (const p of this.players.values()) p.money *= 0.997;
 
     if (--this.nextNews <= 0) {
       this.nextNews = 60 + Math.floor(Math.random() * 60);
       if (Math.random() < 0.5 && this.active.length < 3) {
-        const [name, types, region, mult] = EVENTS[Math.floor(Math.random() * EVENTS.length)];
+        const [name, types, region, mult, extra] = EVENTS[Math.floor(Math.random() * EVENTS.length)];
         if (!this.active.some(e => e.name === name)) {
           const left = 240 + Math.floor(Math.random() * 180), pct = Math.round((mult - 1) * 100);
-          this.active.push({ name, types, region, mult, left });
+          this.active.push({ name, types, region, mult, left, ...extra });
           this.events.push({ t: 'news', up: mult > 1, pct, text: `${name}: cambia la renta por ${Math.round(left / 60)} min` });
         }
       } else {
@@ -401,7 +430,7 @@ class Game {
     const owned = []; for (let i = 0; i < this.N; i++) if (this.owner[i] || this.btype[i]) owned.push(this.cellState(i));
     return {
       t: 'init', you: pl.id, token: pl.token,
-      map: { W, H, c: cells.map(x => x.c), r: cells.map(x => x.r), city: cells.map(x => x.city), zone: cells.map(x => x.zone), region: cells.map(x => x.region), h: cells.map(x => x.h), lat: cells.map(x => Math.round(x.lat * 100) / 100) },
+      map: { W, H, c: cells.map(x => x.c), r: cells.map(x => x.r), city: cells.map(x => x.city), zone: cells.map(x => x.zone), region: cells.map(x => x.region), province: cells.map(x => x.province), provinces: PROVINCES, h: cells.map(x => x.h), lat: cells.map(x => Math.round(x.lat * 100) / 100) },
       cities, buildings: BUILDINGS, cfg: { coShares: CO_SHARES, coMax: CO_MAX_PER_PLAYER, coImpact: CO_IMPACT, coDividend: CO_DIVIDEND, maxLevel: MAX_LEVEL, sellRatio: SELL_RATIO, shareBase: SHARE_BASE, landPrice: LAND_PRICE, zones: ZONE_NAMES, seasonSeconds: SEASON_SECONDS },
       history: this.history, coHist: Object.fromEntries(this.coHist), owned, ...this.snapshot(),
     };
@@ -410,7 +439,7 @@ class Game {
     const players = [...this.players.values()].map(pl => ({
       id: pl.id, name: pl.name, color: pl.color, online: pl.online, money: r2(pl.money),
       income: r2(this.playerIncome(pl)), worth: Math.round(this.worth(pl)), shares: pl.shares, stocks: pl.stocks || {}, parcels: this.ownedBy(pl.id).size,
-      price: r2(this.coPrice(pl.id)), float: this.float(pl.id),
+      album: [...this.albumOf(pl.id).provs], regions: [...this.albumOf(pl.id).regions], routes: this.albumOf(pl.id).routes, price: r2(this.coPrice(pl.id)), float: this.float(pl.id),
     }));
     return { players, idx: this.idx.map(v => Math.round(v * 10000) / 10000), active: this.active, endLeft: this.endLeft, podium: this.podium, season: this.season(), time: this.time };
   }
@@ -418,11 +447,11 @@ class Game {
   // ── guardar / cargar partida ──
   save() {
     const cells = []; for (let i = 0; i < this.N; i++) if (this.owner[i] || this.btype[i]) cells.push([i, this.owner[i], this.btype[i], this.level[i], this.builtAt[i]]);
-    return { v: 4, N: this.N, seq: this.seq, time: this.time, active: this.active, trend: this.trend, trendLeft: this.trendLeft, heat: this.heat, bubble: this.bubble, endLeft: this.endLeft, podium: this.podium, coTrend: this.coTrend, mood: this.mood, idx: this.idx, boost: this.boost, history: this.history, prem: Object.fromEntries(this.prem), coHist: Object.fromEntries(this.coHist), players: [...this.players.values()].map(p => ({ ...p, online: false })), cells };
+    return { v: 5, N: this.N, seq: this.seq, time: this.time, active: this.active, trend: this.trend, trendLeft: this.trendLeft, heat: this.heat, bubble: this.bubble, endLeft: this.endLeft, podium: this.podium, coTrend: this.coTrend, mood: this.mood, idx: this.idx, boost: this.boost, history: this.history, prem: Object.fromEntries(this.prem), coHist: Object.fromEntries(this.coHist), players: [...this.players.values()].map(p => ({ ...p, online: false })), cells };
   }
   load(s) {
     // v2 → v3: los campos nuevos quedan con su valor inicial. Nunca se pisa una partida que no se entiende.
-    if (![2, 3, 4].includes(s.v) || s.N !== this.N) throw new Error('Partida incompatible con este mapa');
+    if (![2, 3, 4, 5].includes(s.v) || s.N !== this.N) throw new Error('Partida incompatible con este mapa');
     for (const f of ['active', 'trend', 'trendLeft', 'heat', 'bubble', 'endLeft', 'podium', 'coTrend', 'mood']) if (s[f] !== undefined) this[f] = s[f];
     this.seq = s.seq; this.time = s.time; this.idx = s.idx; this.boost = s.boost;
     if (s.history && s.history.length === this.history.length) this.history = s.history;
