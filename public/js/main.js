@@ -14,7 +14,7 @@ const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel']);
 const S = {
   ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false,
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
-  players: new Map(), idx: [], history: [], agro: 1, season: 'verano', time: 0,
+  players: new Map(), idx: [], history: [], active: [], season: 'verano', time: 0,
   sel: null, selCity: null, pendingOffer: null,
   view: null, selCo: null, tab: 'cities', coHist: {}, googleId: null, credential: null,
 };
@@ -38,7 +38,7 @@ setInterval(() => { if (S.joined) fetch('/health').catch(() => {}); }, 240000); 
 
 function handle(m) {
   switch (m.t) {
-    case 'init': return init(m);
+    case 'init': if (m.fresh) return location.reload(); return init(m);
     case 'cells': for (const c of m.cells) applyCell(c, true); drawMinimap(); lastKey = ''; renderDetail(); break;
     case 'state': applyState(m); break;
     case 'news': showNews(m); break;
@@ -73,15 +73,29 @@ function applyCell([i, owner, type, level, builtAt], live) {
 let lastColors = '';
 function applyState(m) {
   S.players = new Map(m.players.map(p => [p.id, p]));
-  S.idx = m.idx; S.agro = m.agro; S.season = m.season; S.time = m.time;
-  if (S.history.length) m.idx.forEach((v, k) => { const h = S.history[k]; h.push(v); if (h.length > 180) h.shift(); });
-  if (S.ready && m.time % 2 === 0) for (const p of m.players) { const h = S.coHist[p.id] || (S.coHist[p.id] = []); h.push(p.price); if (h.length > 180) h.shift(); }
+  S.idx = m.idx; S.active = m.active; showEnd(m); S.season = m.season; S.time = m.time;
+  if (S.history.length) m.idx.forEach((v, k) => { const h = S.history[k]; h.push(v); if (h.length > 600) h.shift(); });
+  if (S.ready && m.time % 2 === 0) for (const p of m.players) { const h = S.coHist[p.id] || (S.coHist[p.id] = []); h.push(p.price); if (h.length > 300) h.shift(); }
   const colors = Object.fromEntries(m.players.map(p => [p.id, p.color])), ck = JSON.stringify(colors);
   world.setPlayerColors(colors); if (ck !== lastColors && S.ready) { lastColors = ck; world.recolorAll(); }
   const me = S.players.get(S.you);
   if (me) { $('#money').textContent = fmt(me.money); $('#income').textContent = `+${fmt2(me.income)}/s`; $('#youName').textContent = me.name; }
   $('#season').textContent = S.season === 'verano' ? '☀️ Verano' : '❄️ Invierno';
   if (S.ready) { renderPlayers(); renderTicker(); renderDetail(); if (m.time % 5 === 0) drawMinimap(); }
+}
+
+function showEnd({ endLeft, podium }) {
+  let el = $('#end');
+  if (!el) { el = document.createElement('div'); el.id = 'end'; document.body.appendChild(el); }
+  if (podium) {
+    if (el.className === 'overlay') return;
+    el.className = 'overlay'; el.style.cssText = 'z-index:50';
+    el.innerHTML = `<div class="card offer-card"><h3>Fin de la partida</h3>${podium.map((p, n) => `<p>${['🥇', '🥈', '🥉'][n]} ${esc(p.name)} · <b>${fmt(p.worth)}</b></p>`).join('')}<button class="btn primary big">Partida nueva</button></div>`;
+    el.querySelector('button').onclick = () => send({ t: 'reset' });
+  } else if (endLeft != null) {
+    el.className = 'card'; el.style.cssText = 'position:fixed;top:70px;left:50%;transform:translateX(-50%);padding:8px 14px;font-weight:700;z-index:20';
+    el.textContent = `⏳ Termina en ${Math.floor(endLeft / 60)}:${String(endLeft % 60).padStart(2, '0')}`;
+  } else el.className = 'hidden';
 }
 
 // ── fórmulas espejo del servidor (para mostrar) ──
@@ -104,11 +118,13 @@ function income(i, t = S.btype[i], level = S.level[i], owner = S.owner[i]) {
   let inc = S.B[t].inc * cityF(k) * (1 + 0.4 * level);
   if (t !== 'casa') inc *= idx; if (t === 'oficinas') inc *= idx;
   const nb = neighbors(i);
-  if (t === 'campo') { let n = 0; for (const j of nb) if (S.btype[j] === 'campo' && S.owner[j] === owner) n++; inc *= (1 + 0.12 * Math.min(4, n)) * S.agro; }
+  if (t === 'campo') { let n = 0; for (const j of nb) if (S.btype[j] === 'campo' && S.owner[j] === owner) n++; inc *= 1 + 0.12 * Math.min(4, n); }
   if (t === 'vinedo') inc *= Math.min(3, 1 + 0.03 * Math.max(0, S.time - (S.btype[i] ? S.builtAt[i] : S.time)) / 60);
   if (t === 'bar') { let n = 0; for (const j of nb) if (PEOPLE.has(S.btype[j])) n++; inc *= 1 + 0.15 * n; }
   if (t === 'hotel') inc *= S.cities[k].season === S.season ? 3 : 0.6;
   for (const j of nb) if (S.btype[j] === 'fabrica' && S.owner[j] !== owner) inc *= 0.85;
+  let reg = S.map.region[i]; if (reg === 'andes') reg = S.map.lat[i] < -39 ? 'patagonia' : 'cuyo';
+  for (const e of S.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region === reg)) inc *= e.mult;
   return inc;
 }
 function canBuild(i, t) {
@@ -119,7 +135,7 @@ function canBuild(i, t) {
   if (B.tourist && !city.tur) return 'Solo ciudades turísticas';
   return null;
 }
-const change = k => { const h = S.history[k]; if (!h || h.length < 2) return 0; const a = h[Math.max(0, h.length - 60)]; return (h[h.length - 1] - a) / a; };
+const change = k => { const h = S.history[k]; if (!h || h.length < 2) return 0; const a = h[Math.max(0, h.length - 600)]; return (h[h.length - 1] - a) / a; };
 const where = i => { const z = S.map.zone[i], n = S.cities[S.map.city[i]].name; return z === 2 ? `Centro de ${n}` : z === 1 ? n : `Campo · cerca de ${n}`; };
 
 // ── paneles ──
@@ -264,7 +280,7 @@ function renderCity(el, me) {
     <canvas class="spark" id="spark" width="560" height="140"></canvas>
     <div class="stats">
       <div class="stat"><b data-live="price">${fmt2(p)}</b><span>Precio acción</span></div>
-      <div class="stat"><b data-live="chg" class="chg ${c >= 0 ? 'up' : 'down'}">${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%</b><span>Último minuto</span></div>
+      <div class="stat"><b data-live="chg" class="chg ${c >= 0 ? 'up' : 'down'}">${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%</b><span>Últimos 10 min</span></div>
       <div class="stat"><b>${have}</b><span>Tus acciones</span></div>
       <div class="stat"><b data-live="hold">${fmt(have * p)}</b><span>Tu posición</span></div>
     </div>
@@ -312,7 +328,7 @@ function renderCo(el, me) {
     <canvas class="spark" id="spark" width="560" height="140"></canvas>
     <div class="stats">
       <div class="stat"><b data-live="price">${fmt2(p.price)}</b><span>Precio acción</span></div>
-      <div class="stat"><b data-live="chg" class="chg ${c >= 0 ? 'up' : 'down'}">${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%</b><span>Último minuto</span></div>
+      <div class="stat"><b data-live="chg" class="chg ${c >= 0 ? 'up' : 'down'}">${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%</b><span>Últimos 10 min</span></div>
       ${mine ? '' : `<div class="stat"><b>${have}</b><span>Tus acciones</span></div><div class="stat"><b data-live="hold">${fmt(have * p.price)}</b><span>Tu posición</span></div>
       <div class="stat wide"><b data-live="div">${fmt2(divs)}/s</b><span>Tus dividendos (el ${Math.round(S.cfg.coDividend * 100)}% de su renta, proporcional)</span></div>`}
     </div>
