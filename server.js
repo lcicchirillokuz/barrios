@@ -5,9 +5,9 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { Game } = require('./game');
+const { isAdminGoogleIdentity, verifiedGoogleIdentity } = require('./google-auth');
 const storage = require('./storage');
 
 const PORT = process.env.PORT || 3000;
@@ -16,13 +16,6 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID ?? '1027293263973-mhjo6mb5
 const LOGIN_REQUIRED = !!GOOGLE_CLIENT_ID && !GOOGLE_CLIENT_ID.startsWith('__') && process.env.ALLOW_GUESTS !== '1';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const ADMIN_ENABLED = !!ADMIN_EMAIL && LOGIN_REQUIRED;
-const SERVER_INSTANCE_ID = crypto.randomBytes(6).toString('hex');
-console.info(`[startup instance=${SERVER_INSTANCE_ID} pid=${process.pid}] Admin configuration:`, JSON.stringify({
-  adminEmailPresent: !!ADMIN_EMAIL,
-  loginRequired: LOGIN_REQUIRED,
-  adminEnabled: ADMIN_ENABLED,
-}));
-if (!ADMIN_ENABLED) console.warn('⚠️ Configurá ADMIN_EMAIL y el inicio de sesión con Google para poder iniciar la partida.');
 
 // Todo está en la raíz del proyecto; solo se sirven estos archivos al navegador.
 const PUB = __dirname;
@@ -57,18 +50,12 @@ async function verifyGoogle(credential) {
   try {
     const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(credential));
     if (!r.ok) return null;
-    const info = await r.json();
-    if (info.aud !== GOOGLE_CLIENT_ID) return null;
-    if (!['accounts.google.com', 'https://accounts.google.com'].includes(info.iss)) return null;
-    if (Number(info.exp) * 1000 < Date.now()) return null;
-    if (String(info.email_verified).toLowerCase() !== 'true') return null;
-    return { sub: info.sub, email: info.email, given: info.given_name || (info.name || '').split(' ')[0] || '' };
+    return verifiedGoogleIdentity(await r.json(), GOOGLE_CLIENT_ID);
   } catch (e) { console.error('Google tokeninfo falló:', e.message); return null; }
 }
 
 let game;
 const sockets = new Map(); // ws -> playerId
-let initDiagnosticSequence = 0;
 
 function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 function sendTo(playerId, msg) { for (const [ws, id] of sockets) if (id === playerId) send(ws, msg); }
@@ -93,19 +80,14 @@ async function handleJoin(ws, m) {
   // 3) invitado (solo si no hace falta Google, p. ej. jugando en tu compu)
   if (!pl && !LOGIN_REQUIRED) pl = game.joinGuest(m.name);
   if (!pl) return send(ws, { t: 'auth', ok: false, text: 'Iniciá sesión con Google para jugar.' });
-  pl.isAdmin = !!(ADMIN_ENABLED && pl.googleEmail && pl.googleEmail.toLowerCase() === ADMIN_EMAIL);
+  pl.isAdmin = ADMIN_ENABLED && isAdminGoogleIdentity(
+    pl.googleEmail ? { email: pl.googleEmail, emailVerified: true } : null,
+    ADMIN_EMAIL,
+  );
   if (m.name && String(m.name).trim()) pl.name = String(m.name).trim().slice(0, 18);
   pl.online = true;
   sockets.set(ws, pl.id);
-  const diagnosticId = `${SERVER_INSTANCE_ID}-${++initDiagnosticSequence}`;
-  const initMessage = { ...game.initFor(pl), adminConfigured: ADMIN_ENABLED, diagnosticId };
-  console.info(`[join-init instance=${SERVER_INSTANCE_ID} pid=${process.pid}]`, JSON.stringify({
-    diagnosticId,
-    adminEnabled: ADMIN_ENABLED,
-    adminConfigured: initMessage.adminConfigured,
-    initType: initMessage.t,
-  }));
-  send(ws, initMessage);
+  send(ws, game.initFor(pl));
 }
 
 function attach() {
@@ -120,7 +102,9 @@ function attach() {
       if (!pl) return;
       if (game.podium) {
         if (m.t !== 'reset') return;
-        game.reset(); await storage.save(game.save());
+        const err = game.reset(pl);
+        if (err) { send(ws, { t: 'error', text: err }); return; }
+        await storage.save(game.save());
         for (const [s, id] of sockets) if (id) { const p = game.players.get(id); p.online = true; send(s, { ...game.initFor(p), fresh: true }); }
         return;
       }

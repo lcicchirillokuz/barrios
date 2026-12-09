@@ -642,7 +642,8 @@ class Game {
     this.recalc();
   }
 
-  reset() {
+  reset(pl) {
+    if (!pl || !pl.isAdmin) return 'Solo el administrador puede iniciar una partida nueva';
     const N = this.map.cells.length, C = this.map.cities.length;
     this.owner = new Array(N).fill(null); this.btype = new Array(N).fill(null);
     this.level = new Uint8Array(N); this.builtAt = new Float64Array(N);
@@ -656,6 +657,7 @@ class Game {
       Object.assign(p, { money: CFG.startMoney, shares: {}, stocks: {}, stockMult: 1, parcels: 0, income: 0, worth: CFG.startMoney, price: 10, float: 0 });
       this.coHist[p.id] = [10];
     }
+    return null;
   }
 }
 

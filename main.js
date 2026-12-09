@@ -3,7 +3,6 @@
 // ─────────────────────────────────────────────────────────────
 import { World } from './world.js';
 
-console.info('[client] init-diagnostic=1');
 const $ = s => document.querySelector(s);
 const fmt = n => '$' + Math.floor(n).toLocaleString('es-AR');
 const fmt2 = n => '$' + n.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -15,7 +14,7 @@ const REGION = { pampa: 'Región pampeana', nea: 'Litoral / NEA', noa: 'Noroeste
 const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel', 'hotel_especial']);
 
 const S = {
-  ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false, started: false, isAdmin: false, adminConfigured: false,
+  ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false, started: false, isAdmin: false,
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
   players: new Map(), idx: [], history: [], active: [], auctions: [], season: 'verano', time: 0, dayPhase: 0,
   sel: null, selCity: null, pendingOffer: null,
@@ -41,15 +40,7 @@ setInterval(() => { if (S.joined) fetch('/health').catch(() => {}); }, 240000);
 
 function handle(m) {
   switch (m.t) {
-    case 'init':
-      console.info('[init-received]', JSON.stringify({
-        diagnosticId: m.diagnosticId || null,
-        adminConfigured: m.adminConfigured === true,
-        adminConfiguredFieldPresent: Object.prototype.hasOwnProperty.call(m, 'adminConfigured'),
-        fresh: !!m.fresh,
-      }));
-      if (m.fresh) return location.reload();
-      return init(m);
+    case 'init': if (m.fresh) return location.reload(); return init(m);
     case 'cells': for (const c of m.cells) applyCell(c, true); drawMinimap(); lastKey = ''; renderDetail(); break;
     case 'state': applyState(m); break;
     case 'news': showNews(m); break;
@@ -61,7 +52,7 @@ function handle(m) {
 }
 
 function init(m) {
-  S.you = m.you; S.token = m.token; S.credential = null; S.isAdmin = !!m.isAdmin; S.adminConfigured = !!m.adminConfigured; localStorage.setItem('barrios_token', m.token);
+  S.you = m.you; S.token = m.token; S.credential = null; S.isAdmin = !!m.isAdmin; localStorage.setItem('barrios_token', m.token);
   if (!S.ready) {
     S.map = m.map; S.provinces = m.map.provinces; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history; S.coHist = m.coHist || {};
     const N = m.map.c.length;
@@ -123,9 +114,7 @@ function showStartState() {
   $('#startTitle').textContent = 'La partida todavía no comenzó';
   $('#startText').textContent = S.isAdmin
     ? 'Cuando estés listo, iniciá la partida. El reloj y la primera subasta empezarán a avanzar.'
-    : S.adminConfigured
-      ? 'Esperando a que el administrador inicie la partida.'
-      : 'Falta configurar ADMIN_EMAIL en el servidor; contactá al administrador del juego.';
+    : 'Esperando a que el administrador inicie la partida.';
   $('#startBtn').classList.toggle('hidden', !S.isAdmin);
 }
 function showAuctionNotice(auction) {
