@@ -55,7 +55,7 @@
       <div class="hint">Patrimonio = efectivo + propiedades + acciones</div>
       <div class="sep"></div>
       <canvas id="minimap"></canvas>
-      <div class="hint">Clic en el mapa para viajar · arrastrá para moverte · clic derecho para girar · rueda para zoom · WASD</div>
+      <div class="hint">Clic para seleccionar · arrastrá para girar la cámara · clic derecho para mover · rueda para zoom · WASD</div>
     </aside>
 
     <aside id="detail" class="card panel right hidden"></aside>
@@ -66,6 +66,26 @@
     <footer class="ticker-wrap">
       <div id="ticker" class="ticker"></div>
     </footer>
+  </div>
+
+  <div id="startOverlay" class="overlay hidden">
+    <div class="card offer-card start-card">
+      <div class="start-icon">🏙️</div>
+      <h2 id="startTitle">La partida todavía no comenzó</h2>
+      <p id="startText"></p>
+      <button id="startBtn" class="btn primary big hidden">Iniciar partida</button>
+    </div>
+  </div>
+
+  <div id="auctionNotice" class="auction-notice hidden">
+    <div class="card auction-notice-card">
+      <button id="auctionNoticeClose" class="auction-notice-close" aria-label="Cerrar">×</button>
+      <div class="start-icon">🔔</div>
+      <span class="auction-live-tag">SUBASTA ABIERTA</span>
+      <h2>¡Inició una subasta!</h2>
+      <p id="auctionNoticeName"></p>
+      <button id="auctionJoinBtn" class="btn primary big">Unirme a la subasta</button>
+    </div>
   </div>
 
   <!-- Oferta entrante -->

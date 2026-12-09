@@ -235,7 +235,7 @@ export class World {
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.minDistance = 8;
     this.controls.maxDistance = 175;
-    this.controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     this.controls.target.set(0, 0, 2);
 
     this.addLights();

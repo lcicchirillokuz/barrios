@@ -7,13 +7,14 @@ const $ = s => document.querySelector(s);
 const fmt = n => '$' + Math.floor(n).toLocaleString('es-AR');
 const fmt2 = n => '$' + n.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const AUCTION_INTERVAL = 60;
+const AUCTION_FIRST_DELAY = 3600;
+const AUCTION_INTERVAL = 6000;
 const ICON = { campo: '🌾', vinedo: '🍇', casa: '🏠', bar: '🍺', fabrica: '🏭', edificio: '🏢', oficinas: '🏙️', hotel: '🏨', hotel_especial: '🏨', ferrocarril: '🚂' };
 const REGION = { pampa: 'Región pampeana', nea: 'Litoral / NEA', noa: 'Noroeste', cuyo: 'Cuyo', patagonia: 'Patagonia', andes: 'Cordillera' };
 const PEOPLE = new Set(['casa', 'edificio', 'oficinas', 'hotel', 'hotel_especial']);
 
 const S = {
-  ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false,
+  ws: null, you: null, token: localStorage.getItem('barrios_token'), name: localStorage.getItem('barrios_name') || '', joined: false, ready: false, started: false, isAdmin: false, adminConfigured: false,
   map: null, cities: [], B: {}, cfg: {}, owner: [], btype: [], level: [], builtAt: [], grid: null,
   players: new Map(), idx: [], history: [], active: [], auctions: [], season: 'verano', time: 0, dayPhase: 0,
   sel: null, selCity: null, pendingOffer: null,
@@ -51,7 +52,7 @@ function handle(m) {
 }
 
 function init(m) {
-  S.you = m.you; S.token = m.token; S.credential = null; localStorage.setItem('barrios_token', m.token);
+  S.you = m.you; S.token = m.token; S.credential = null; S.isAdmin = !!m.isAdmin; S.adminConfigured = !!m.adminConfigured; localStorage.setItem('barrios_token', m.token);
   if (!S.ready) {
     S.map = m.map; S.provinces = m.map.provinces; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history; S.coHist = m.coHist || {};
     const N = m.map.c.length;
@@ -73,8 +74,14 @@ function applyCell([i, owner, type, level, builtAt], live) {
 
 let lastColors = '';
 function applyState(m) {
+  const previousAuctions = S.auctions;
   S.players = new Map(m.players.map(p => [p.id, p]));
-  S.idx = m.idx; S.active = m.active; S.auctions = m.auctions || []; showEnd(m); S.season = m.season; S.time = m.time;
+  S.idx = m.idx; S.active = m.active; S.auctions = m.auctions || []; S.started = !!m.started; showEnd(m); showStartState();
+  if (S.ready) for (const auction of S.auctions) {
+    const previous = previousAuctions.find(item => item.id === auction.id);
+    if (previous?.status === 'upcoming' && auction.status === 'open') showAuctionNotice(auction);
+  }
+  S.season = m.season; S.time = m.time;
   if (typeof m.dayPhase === 'number') { S.dayPhase = m.dayPhase; world.setDayPhase(m.dayPhase); }
   if (S.history.length) m.idx.forEach((v, k) => { const h = S.history[k]; h.push(v); if (h.length > 600) h.shift(); });
   if (S.ready && m.time % 2 === 0) for (const p of m.players) { const h = S.coHist[p.id] || (S.coHist[p.id] = []); h.push(p.price); if (h.length > 300) h.shift(); }
@@ -100,6 +107,31 @@ function showEnd({ endLeft, podium }) {
     el.textContent = `⏳ Termina en ${Math.floor(endLeft / 60)}:${String(endLeft % 60).padStart(2, '0')}`;
   } else el.className = 'hidden';
 }
+function showStartState() {
+  const overlay = $('#startOverlay');
+  if (!overlay || S.started) { overlay?.classList.add('hidden'); return; }
+  overlay.classList.remove('hidden');
+  $('#startTitle').textContent = 'La partida todavía no comenzó';
+  $('#startText').textContent = S.isAdmin
+    ? 'Cuando estés listo, iniciá la partida. El reloj y la primera subasta empezarán a avanzar.'
+    : S.adminConfigured
+      ? 'Esperando a que el administrador inicie la partida.'
+      : 'Falta configurar ADMIN_EMAIL en el servidor; contactá al administrador del juego.';
+  $('#startBtn').classList.toggle('hidden', !S.isAdmin);
+}
+function showAuctionNotice(auction) {
+  const notice = $('#auctionNotice');
+  if (!notice) return;
+  $('#auctionNoticeName').textContent = auction.name;
+  notice.classList.remove('hidden');
+  $('#auctionJoinBtn').onclick = () => {
+    notice.classList.add('hidden');
+    S.view = 'auctions'; S.selCo = null; S.sel = S.selCity = null; world.select(null);
+    world.jumpTo(S.map.c[auction.cell] - S.map.W / 2 + 0.5, S.map.r[auction.cell] - S.map.H / 2 + 0.5);
+    lastKey = ''; renderDetail();
+  };
+}
+function hideAuctionNotice() { $('#auctionNotice')?.classList.add('hidden'); }
 
 // ── fórmulas espejo del servidor (para mostrar) ──
 const isNight = () => (S.dayPhase || 0) >= (480 / 720);
@@ -181,7 +213,7 @@ function renderPlayers() {
     </li>`).join('');
 }
 
-const coChange = id => { const h = S.coHist[id]; if (!h || h.length < 2) return 0; const a = h[Math.max(0, h.length - 30)]; return (h[h.length - 1] - a) / a; };
+const coChange = id => { const h = S.coHist[id]; if (!h || h.length < 2) return 0; const a = h[Math.max(0, h.length - 300)]; return (h[h.length - 1] - a) / a; };
 function renderTicker() {
   const el = $('#ticker');
   const coKey = [...S.players.keys()].join();
@@ -298,7 +330,7 @@ function renderDetail() {
 
 function detailKey(me) {
   if (S.view === 'album') return 'a|' + (me.album || []).join() + '|' + me.routes;
-  if (S.view === 'auctions') return ['au', ...S.auctions.map(a => [a.id, a.status, a.bid, a.leader, a.winner, a.endsAt, S.owner[a.cell], S.btype[a.cell]].join(':')), ...S.auctions.map(a => me.money >= (a.bid ? a.bid + Math.max(1000, Math.ceil(a.bid * 0.05 / 1000) * 1000) : a.reserve) ? 1 : 0)].join('|');
+  if (S.view === 'auctions') return ['au', ...S.auctions.map(a => [a.id, a.status, a.bid, a.bidCount, a.leader, a.winner, a.endsAt, S.owner[a.cell], S.btype[a.cell]].join(':')), ...S.auctions.map(a => me.money >= (a.bid ? a.bid + Math.max(1000, Math.ceil(a.bid * 0.05 / 1000) * 1000) : a.reserve) ? 1 : 0)].join('|');
   if (S.view === 'bolsa') {
     if (!S.selCo) return ['b', S.tab, [...S.players.keys()].join(), JSON.stringify(me.shares), JSON.stringify(me.stocks)].join('|');
     const p = S.players.get(S.selCo); if (!p) return 'gone';
@@ -326,6 +358,8 @@ function updateLive(me) {
   }
   if (S.view === 'bolsa') {
     if (!S.selCo) {
+      const summary = marketSummary(S.tab);
+      set('market-average', summary.average); set('market-leader', summary.label);
       el.querySelectorAll('tr[data-row]').forEach(tr => {
         const [kind, id] = tr.dataset.row.split(':'), [pc, ch] = rowVals(kind, id);
         tr.children[1].textContent = pc; tr.children[2].textContent = ch.t; tr.children[2].className = 'chg ' + ch.c;
@@ -335,12 +369,16 @@ function updateLive(me) {
     const p = S.players.get(S.selCo); if (!p) return; const c = coChange(S.selCo), have = (me.stocks || {})[S.selCo] || 0;
     set('price', fmt2(p.price)); set('chg', `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`); set('hold', fmt(have * p.price));
     set('div', fmt2(Math.max(0, p.income - (p.online ? 1 : 0)) * S.cfg.coDividend * have / S.cfg.coShares) + '/s');
-    const sp = $('#spark'); if (sp) drawSpark(sp, S.coHist[S.selCo]); return;
+    const history = S.coHist[S.selCo] || [], range = historyRange(history);
+    set('chart-range', `Mín. ${fmt2(range.min)} · Máx. ${fmt2(range.max)}`);
+    const sp = $('#spark'); if (sp) drawSpark(sp, history); return;
   }
   if (S.selCity !== null) {
     const k = S.selCity, p = S.cfg.shareBase * S.idx[k], c = change(k);
     set('price', fmt2(p)); set('hold', fmt((me.shares[k] || 0) * p)); set('chg', `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`);
-    const sp = $('#spark'); if (sp) drawSpark(sp, S.history[k]); return;
+    const history = S.history[k] || [], range = historyRange(history);
+    set('chart-range', `Mín. ${range.min.toFixed(2)} · Máx. ${range.max.toFixed(2)}`);
+    const sp = $('#spark'); if (sp) drawSpark(sp, history, value => value.toFixed(2)); return;
   }
   const i = S.sel; set('value', fmt(value(i))); set('inc', fmt2(income(i)) + '/s'); set('idx', S.idx[S.map.city[i]].toFixed(2));
 }
@@ -355,6 +393,11 @@ function renderAlbum(el, me) {
 }
 
 function renderAuctions(el, me) {
+  const openCount = S.auctions.filter(auction => auction.status === 'open').length;
+  const upcoming = S.auctions.filter(auction => auction.status === 'upcoming').length;
+  const closed = S.auctions.filter(auction => auction.status === 'closed');
+  const soldTotal = closed.reduce((sum, auction) => sum + auction.winningBid, 0);
+  const bidTotal = S.auctions.reduce((sum, auction) => sum + (auction.bidCount || 0), 0);
   const cards = S.auctions.map(auction => {
     const owner = S.owner[auction.cell] && S.players.get(S.owner[auction.cell]);
     const leader = S.players.get(auction.leader);
@@ -366,7 +409,7 @@ function renderAuctions(el, me) {
     if (auction.status === 'upcoming') {
       status = `Abre en <b data-countdown="${esc(auction.id)}"></b>`;
     } else if (auction.status === 'open') {
-      status = `${leader ? `Puja ${fmt(auction.bid)} · ${esc(leader.name)}` : `Sin pujas · base ${fmt(auction.reserve)}`} · <span data-countdown="${esc(auction.id)}">${auction.endsAt === null ? 'esperando puja' : ''}</span>`;
+      status = `${leader ? `Puja ${fmt(auction.bid)} · ${esc(leader.name)}` : `Sin pujas · base ${fmt(auction.reserve)}`} · ${auction.bidCount || 0} oferta${auction.bidCount === 1 ? '' : 's'} · <span data-countdown="${esc(auction.id)}">${auction.endsAt === null ? 'esperando puja' : ''}</span>`;
     } else {
       const winner = S.players.get(auction.winner);
       status = `Adjudicada por ${fmt(auction.winningBid)}${winner ? ` a ${esc(winner.name)}` : ''}${owner && owner.id !== auction.winner ? ` · ahora de ${esc(owner.name)}` : ''}`;
@@ -383,7 +426,14 @@ function renderAuctions(el, me) {
       <div class="auction-status">${status}</div><div class="auction-actions">${actions}</div></article>`;
   }).join('');
   el.innerHTML = `<div class="detail-title">🔨 Subastas especiales</div>
-    <div class="detail-sub">Una nueva locación cada ${AUCTION_INTERVAL / 60} minuto. La puja mínima sube al menos $1.000 (o 5%); 10 segundos sin nuevas pujas adjudican el lote. El dinero ofertado queda reservado y se devuelve si te superan.</div>
+    <div class="detail-sub">La primera abre tras ${Math.round(AUCTION_FIRST_DELAY / 60)} minutos de partida; luego se habilita un lote cada ${Math.round(AUCTION_INTERVAL / 60)} minutos. Las pujas suben al menos $1.000 (o 5%); 10 segundos sin ofertas adjudican el lote.</div>
+    <div class="stats auction-stats">
+      <div class="stat"><b>${openCount}</b><span>Abiertas ahora</span></div>
+      <div class="stat"><b>${upcoming}</b><span>Próximas</span></div>
+      <div class="stat"><b>${closed.length}</b><span>Adjudicadas</span></div>
+      <div class="stat"><b>${fmt(soldTotal)}</b><span>Total adjudicado</span></div>
+      <div class="stat wide"><b>${bidTotal}</b><span>Ofertas registradas</span></div>
+    </div>
     <div class="auction-list">${cards}</div>`;
   el.querySelectorAll('[data-bid]').forEach(button => button.onclick = () => send({ t: 'bid', auctionId: button.dataset.bid }));
   el.querySelectorAll('[data-build-special]').forEach(button => {
@@ -399,9 +449,11 @@ function renderAuctions(el, me) {
 }
 function renderCity(el, me) {
   const k = S.selCity, ct = S.cities[k], p = S.cfg.shareBase * S.idx[k], have = me.shares[k] || 0, c = change(k);
+  const range = historyRange(S.history[k]);
   el.innerHTML = `
     <div class="detail-title">${esc(ct.name)}</div>
     <div class="detail-sub">${ct.cells} parcelas urbanas${ct.tur ? ` · turística (temporada alta en ${ct.season})` : ''}<br>Comprar acciones sube el índice; vender lo baja.</div>
+    <div class="chart-heading"><b>Índice de la ciudad</b><span data-live="chart-range">Mín. ${range.min.toFixed(2)} · Máx. ${range.max.toFixed(2)}</span></div>
     <canvas class="spark" id="spark" width="560" height="140"></canvas>
     <div class="stats">
       <div class="stat"><b data-live="price">${fmt2(p)}</b><span>Precio acción</span></div>
@@ -415,15 +467,40 @@ function renderCity(el, me) {
       ${have ? `<button class="btn danger" data-q="-${have}">Vender todo</button>` : ''}
     </div>`;
   el.querySelectorAll('[data-q]').forEach(b => b.onclick = () => send({ t: 'fund', city: k, qty: +b.dataset.q }));
-  drawSpark($('#spark'), S.history[k]);
+  drawSpark($('#spark'), S.history[k], value => value.toFixed(2));
 }
 // ── bolsa de valores ──
+function historyRange(history) {
+  const values = history && history.length ? history : [0];
+  return { min: Math.min(...values), max: Math.max(...values) };
+}
+function marketSummary(tab) {
+  if (tab === 'cities') {
+    const leader = S.cities.map((city, index) => ({ name: city.name, change: change(index) })).sort((a, b) => b.change - a.change)[0];
+    return {
+      average: S.idx.length ? (S.idx.reduce((sum, index) => sum + index, 0) / S.idx.length).toFixed(2) : '—',
+      label: leader ? `${leader.name} ${leader.change >= 0 ? '+' : ''}${(leader.change * 100).toFixed(1)}%` : '—',
+      metric: 'Índice promedio',
+      leader: 'Mayor variación · 10 min',
+    };
+  }
+  const companies = [...S.players.values()];
+  const leader = companies.map(player => ({ name: player.name, change: coChange(player.id) })).sort((a, b) => b.change - a.change)[0];
+  const average = companies.length ? companies.reduce((sum, player) => sum + player.price, 0) / companies.length : 0;
+  return {
+    average: fmt2(average),
+    label: leader ? `${leader.name} ${leader.change >= 0 ? '+' : ''}${(leader.change * 100).toFixed(1)}%` : '—',
+    metric: 'Precio promedio',
+    leader: 'Mayor variación · 10 min',
+  };
+}
 function rowVals(kind, id) {
   if (kind === 'c') { const k = +id, c = change(k); return [fmt2(S.cfg.shareBase * S.idx[k]), { t: `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`, c: c >= 0 ? 'up' : 'down' }]; }
   const p = S.players.get(id), c = coChange(id); return [fmt2(p ? p.price : 0), { t: `${c >= 0 ? '+' : ''}${(c * 100).toFixed(1)}%`, c: c >= 0 ? 'up' : 'down' }];
 }
 function renderBolsa(el, me) {
   const tab = S.tab;
+  const summary = marketSummary(tab);
   let rows = '';
   if (tab === 'cities') {
     const order = S.cities.map((c, k) => k).sort((a, b) => S.idx[b] - S.idx[a]);
@@ -438,6 +515,10 @@ function renderBolsa(el, me) {
     <div class="detail-title">📈 Bolsa de valores</div>
     <div class="detail-sub">${tab === 'cities' ? 'Acciones de cada ciudad: suben cuando los jugadores compran, construyen e invierten ahí; bajan con ventas, fábricas y malas noticias.' : 'Cada inmobiliaria cotiza 1.000 acciones. Su precio sigue su patrimonio y su renta: cada decisión de su dueño la mueve. Los accionistas cobran dividendos.'}</div>
     <div class="tabs"><button data-tab="cities" class="${tab === 'cities' ? 'on' : ''}">Ciudades</button><button data-tab="cos" class="${tab === 'cos' ? 'on' : ''}">Inmobiliarias</button></div>
+    <div class="stats market-summary">
+      <div class="stat"><b data-live="market-average">${summary.average}</b><span>${summary.metric}</span></div>
+      <div class="stat"><b class="market-leader" data-live="market-leader">${esc(summary.label)}</b><span>${summary.leader}</span></div>
+    </div>
     <table class="mkt"><tbody>${rows}</tbody></table>`;
   el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; lastKey = ''; renderDetail(); });
   el.querySelectorAll('tr[data-row]').forEach(tr => tr.onclick = () => { const [kind, id] = tr.dataset.row.split(':'); kind === 'c' ? openCity(+id) : openCo(id); });
@@ -446,10 +527,12 @@ function renderCo(el, me) {
   const id = S.selCo, p = S.players.get(id); if (!p) { S.selCo = null; return renderBolsa(el, me); }
   const have = (me.stocks || {})[id] || 0, c = coChange(id), mine = id === S.you, left = S.cfg.coShares - 100 - p.float;
   const divs = Math.max(0, p.income - (p.online ? 1 : 0)) * S.cfg.coDividend * have / S.cfg.coShares;
+  const range = historyRange(S.coHist[id]);
   el.innerHTML = `
     <span class="back" id="backB">← Bolsa</span>
     <div class="detail-title"><span class="pawn" style="background:${p.color};display:inline-block"></span> ${esc(p.name)}</div>
     <div class="detail-sub">${p.parcels} parcelas · patrimonio ${fmt(p.worth)} · ${p.float} de ${S.cfg.coShares} acciones en manos de otros</div>
+    <div class="chart-heading"><b>Precio de la acción</b><span data-live="chart-range">Mín. ${fmt2(range.min)} · Máx. ${fmt2(range.max)}</span></div>
     <canvas class="spark" id="spark" width="560" height="140"></canvas>
     <div class="stats">
       <div class="stat"><b data-live="price">${fmt2(p.price)}</b><span>Precio acción</span></div>
@@ -468,15 +551,55 @@ function renderCo(el, me) {
   drawSpark($('#spark'), S.coHist[id]);
 }
 
-function drawSpark(cv, h) {
-  const g = cv.getContext('2d'), W = cv.width, H = cv.height; g.clearRect(0, 0, W, H);
+function drawSpark(cv, h, formatValue = fmt2) {
+  const rect = cv.getBoundingClientRect(), W = rect.width || 560, H = rect.height || 145;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2), width = Math.round(W * ratio), height = Math.round(H * ratio);
+  if (cv.width !== width || cv.height !== height) { cv.width = width; cv.height = height; }
+  const g = cv.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, W, H);
   if (!h || h.length < 2) return;
-  const min = Math.min(...h), max = Math.max(...h), span = max - min || 0.01;
-  const pts = h.map((v, i) => [i / (h.length - 1) * W, H - 10 - (v - min) / span * (H - 20)]);
-  const up = h[h.length - 1] >= h[0];
-  g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.lineTo(W, H); g.lineTo(0, H); g.closePath();
-  g.fillStyle = up ? 'rgba(22,163,74,.15)' : 'rgba(220,38,38,.15)'; g.fill();
-  g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.strokeStyle = up ? '#16a34a' : '#dc2626'; g.lineWidth = 3; g.stroke();
+  const left = 54, right = 12, top = 12, bottom = 23;
+  const plotW = W - left - right, plotH = H - top - bottom;
+  const min = Math.min(...h), max = Math.max(...h), rawSpan = max - min || Math.max(Math.abs(max) * 0.02, 0.01);
+  const low = min - rawSpan * 0.12, high = max + rawSpan * 0.12, span = high - low;
+  const pts = h.map((value, i) => [
+    left + i / (h.length - 1) * plotW,
+    top + (high - value) / span * plotH,
+  ]);
+  const rising = h[h.length - 1] >= h[0], color = rising ? '#138a54' : '#d94a4a';
+  g.font = '10px Inter, system-ui, sans-serif';
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let tick = 0; tick <= 4; tick++) {
+    const y = top + plotH * tick / 4, value = high - span * tick / 4;
+    g.beginPath(); g.moveTo(left, y); g.lineTo(W - right, y);
+    g.strokeStyle = tick === 4 ? 'rgba(31,36,48,.15)' : 'rgba(31,36,48,.08)'; g.lineWidth = 1; g.stroke();
+    g.fillStyle = '#7b8290'; g.fillText(formatChartValue(value, formatValue), left - 7, y);
+  }
+  g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = '#7b8290';
+  const minutes = Math.max(1, Math.round((h.length - 1) * 2 / 60));
+  for (let tick = 0; tick <= 4; tick++) {
+    const x = left + plotW * tick / 4;
+    g.beginPath(); g.moveTo(x, top); g.lineTo(x, top + plotH);
+    g.strokeStyle = 'rgba(31,36,48,.045)'; g.lineWidth = 1; g.stroke();
+    const elapsed = Math.round(minutes * tick / 4);
+    g.fillText(tick === 4 ? 'ahora' : `-${minutes - elapsed}m`, x, top + plotH + 6);
+  }
+  g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.lineTo(pts[pts.length - 1][0], top + plotH); g.lineTo(pts[0][0], top + plotH); g.closePath();
+  const fill = g.createLinearGradient(0, top, 0, top + plotH);
+  fill.addColorStop(0, rising ? 'rgba(19,138,84,.24)' : 'rgba(217,74,74,.22)');
+  fill.addColorStop(1, rising ? 'rgba(19,138,84,.015)' : 'rgba(217,74,74,.015)');
+  g.fillStyle = fill; g.fill();
+  g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.strokeStyle = color; g.lineWidth = 2.5; g.lineJoin = 'round'; g.lineCap = 'round'; g.stroke();
+  const [lastX, lastY] = pts[pts.length - 1];
+  g.beginPath(); g.arc(lastX, lastY, 4, 0, Math.PI * 2); g.fillStyle = '#fff'; g.fill();
+  g.lineWidth = 2.5; g.strokeStyle = color; g.stroke();
+}
+function formatChartValue(value, formatter) {
+  if (formatter !== fmt2) return formatter(value);
+  return value >= 1000 ? `$${(value / 1000).toFixed(1)}k` : value >= 100 ? `$${value.toFixed(0)}` : value >= 10 ? `$${value.toFixed(1)}` : fmt2(value);
 }
 
 function act(a, i) {
@@ -569,6 +692,8 @@ fetch('/config').then(r => r.json()).then(cfg => {
   }
 }).catch(() => {});
 $('#logoutBtn').onclick = () => { localStorage.removeItem('barrios_token'); try { google.accounts.id.disableAutoSelect(); } catch {} location.reload(); };
+$('#startBtn').onclick = () => send({ t: 'start' });
+$('#auctionNoticeClose').onclick = hideAuctionNotice;
 $('#albumBtn')?.addEventListener('click', () => { S.view = S.view === 'album' ? null : 'album'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); });
 $('#auctionsBtn').onclick = () => { S.view = S.view === 'auctions' ? null : 'auctions'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); };
 $('#bolsaBtn').onclick = () => (S.view === 'bolsa' ? (S.view = null, S.selCo = null, lastKey = '', renderDetail()) : openBolsa());
