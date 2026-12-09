@@ -117,6 +117,18 @@ export class World {
 
   pos(i) { const m = this.map; return new THREE.Vector3(m.c[i] - m.W / 2 + 0.5, m.h[i], m.r[i] - m.H / 2 + 0.5); }
 
+  addBorders() { // límites entre provincias: una sola malla de líneas
+    const { W, H, province, h } = this.map, v = [];
+    for (let i = 0; i < this.N; i++) for (const [dc, dr] of [[1, 0], [0, 1]]) {
+      const c = this.map.c[i] + dc, r = this.map.r[i] + dr; if (c >= W || r >= H) continue;
+      const j = this.grid[r * W + c]; if (j < 0 || province[j] === province[i]) continue;
+      const p = this.pos(i), y = Math.max(h[i], h[j]) + 0.03;
+      if (dc) v.push(p.x + 0.5, y, p.z - 0.5, p.x + 0.5, y, p.z + 0.5); else v.push(p.x - 0.5, y, p.z + 0.5, p.x + 0.5, y, p.z + 0.5);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    this.borders = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: '#1f2430', transparent: true, opacity: 0.22 }));
+    this.scene.add(this.borders);
+  }
   build(map, cities, buildings) {
     this.map = map; this.cities = cities; this.N = map.c.length;
     const { W, H } = map;
@@ -157,7 +169,7 @@ export class World {
       this.baseColor[i] = c3;
       this.parcels.setColorAt(i, this.baseColor[i]);
     }
-    this.scene.add(this.parcels);
+    this.scene.add(this.parcels); this.addBorders();
 
     this.makeTrees();
     this.makeClouds(bw, bd);
