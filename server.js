@@ -125,9 +125,16 @@ function pushState() {
 }
 
 async function main() {
-  try { await storage.init(); } catch (e) { console.error('No pude conectar a la base de datos:', e.message); }
-  let saved = null;
-  try { saved = await storage.load(); } catch (e) { console.error('No pude cargar la partida:', e.message); }
+  // Reintentos: a veces el DNS/la base tarda en responder al arrancar.
+  let saved = null, ok = false;
+  for (let i = 1; i <= 8 && !ok; i++) {
+    try { await storage.init(); saved = await storage.load(); ok = true; }
+    catch (e) {
+      console.error(`Base de datos (intento ${i}/8): ${e.message}`);
+      await new Promise(r => setTimeout(r, 4000 * i));
+    }
+  }
+  if (!ok) { storage.disableSaving(); console.error('⚠️ Sin base de datos: la partida NO se va a guardar (para no pisar la guardada).'); }
   game = new Game(saved);
   attach();
   setInterval(() => { game.tick(); pushState(); }, 1000);

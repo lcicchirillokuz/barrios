@@ -14,6 +14,7 @@ let pool = null;
 
 async function init() {
   if (!DB_URL) { console.log('💾 Guardado local en data/partida.json'); return; }
+  if (pool) { try { await pool.end(); } catch {} pool = null; }
   const { Pool } = require('pg');
   const u = new URL(DB_URL); u.searchParams.delete('sslmode'); u.searchParams.delete('channel_binding');
   pool = new Pool({ connectionString: u.toString(), ssl: { rejectUnauthorized: false }, max: 2, idleTimeoutMillis: 20000 });
@@ -21,6 +22,7 @@ async function init() {
   await pool.query('CREATE TABLE IF NOT EXISTS partidas (id TEXT PRIMARY KEY, data JSONB NOT NULL, updated TIMESTAMPTZ NOT NULL DEFAULT now())');
   console.log('💾 Guardado en base de datos Postgres');
 }
+function disableSaving() { disabled = true; pool = null; }
 
 async function load() {
   if (pool) {
@@ -30,9 +32,9 @@ async function load() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { return null; }
 }
 
-let saving = false;
+let saving = false, disabled = false;
 async function save(obj) {
-  if (saving) return; saving = true;
+  if (saving || disabled) return; saving = true;
   try {
     const json = JSON.stringify(obj);
     if (pool) {
@@ -45,4 +47,4 @@ async function save(obj) {
   finally { saving = false; }
 }
 
-module.exports = { init, load, save, usesDb: () => !!pool };
+module.exports = { init, load, save, disableSaving, usesDb: () => !!pool };
