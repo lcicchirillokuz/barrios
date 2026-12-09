@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DATA = JSON.parse(fs.readFileSync(path.join(__dirname, 'data/argentina.json'), 'utf8'));
+const DATA = JSON.parse(fs.readFileSync(path.join(__dirname, 'argentina.json'), 'utf8'));
 const PROVINCES = DATA.provinces;
 const CITIES = DATA.cities;
 const BUILDINGS = DATA.buildings;
