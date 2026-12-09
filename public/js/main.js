@@ -52,7 +52,7 @@ function handle(m) {
 function init(m) {
   S.you = m.you; S.token = m.token; S.credential = null; localStorage.setItem('barrios_token', m.token);
   if (!S.ready) {
-    S.map = m.map; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history; S.coHist = m.coHist || {};
+    S.map = m.map; S.provinces = m.map.provinces; S.cities = m.cities; S.B = m.buildings; S.cfg = m.cfg; S.history = m.history; S.coHist = m.coHist || {};
     const N = m.map.c.length;
     S.owner = new Array(N).fill(null); S.btype = new Array(N).fill(null); S.level = new Array(N).fill(0); S.builtAt = new Array(N).fill(0);
     S.grid = new Int32Array(m.map.W * m.map.H).fill(-1);
@@ -112,6 +112,15 @@ function neighbors(i) {
   }
   return out;
 }
+function squareBlock(i, o) {
+  const { W, c, r } = S.map;
+  for (const dc of [-1, 0]) for (const dr of [-1, 0]) {
+    let ok = true;
+    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const cc = c[i] + dc + x; const j = cc < 0 ? -1 : S.grid[(r[i] + dr + y) * W + cc]; if (j == null || j < 0 || S.owner[j] !== o) { ok = false; break; } }
+    if (ok) return true;
+  }
+  return false;
+}
 function income(i, t = S.btype[i], level = S.level[i], owner = S.owner[i]) {
   if (!t) return 0;
   const k = S.map.city[i], idx = S.idx[k];
@@ -124,7 +133,12 @@ function income(i, t = S.btype[i], level = S.level[i], owner = S.owner[i]) {
   if (t === 'hotel') inc *= S.cities[k].season === S.season ? 3 : 0.6;
   for (const j of nb) if (S.btype[j] === 'fabrica' && S.owner[j] !== owner) inc *= 0.85;
   let reg = S.map.region[i]; if (reg === 'andes') reg = S.map.lat[i] < -39 ? 'patagonia' : 'cuyo';
-  for (const e of S.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region === reg)) inc *= e.mult;
+  const ct = S.cities[k];
+  for (const e of S.active) if ((!e.types || e.types.includes(t)) && (!e.region || e.region.split(',').includes(reg)) && (!e.tur || ct.tur) && (!e.ids || e.ids.includes(ct.id))) inc *= e.mult;
+  if (squareBlock(i, owner)) inc *= 1.5;
+  const a = S.players.get(owner) || {};
+  inc *= 1 + ((a.routes || 0) >= 3 ? 0.3 : a.routes === 2 ? 0.15 : 0);
+  if ((a.regions || []).includes(S.provinces[S.map.province[i]].region)) inc *= 1.05;
   return inc;
 }
 function canBuild(i, t) {
@@ -192,6 +206,7 @@ function renderDetail() {
   const typing = el.contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON';
   if (key === lastKey || typing) return updateLive(me);
   lastKey = key;
+  if (S.view === 'album') return renderAlbum(el, me);
   if (S.view === 'bolsa') return S.selCo ? renderCo(el, me) : renderBolsa(el, me);
   if (S.selCity !== null) return renderCity(el, me);
 
@@ -238,6 +253,7 @@ function renderDetail() {
 }
 
 function detailKey(me) {
+  if (S.view === 'album') return 'a|' + (me.album || []).join() + '|' + me.routes;
   if (S.view === 'bolsa') {
     if (!S.selCo) return ['b', S.tab, [...S.players.keys()].join(), JSON.stringify(me.shares), JSON.stringify(me.stocks)].join('|');
     const p = S.players.get(S.selCo); if (!p) return 'gone';
@@ -251,6 +267,7 @@ function detailKey(me) {
 }
 function updateLive(me) {
   const el = $('#detail'), set = (k, t) => { const n = el.querySelector(`[data-live=${k}]`); if (n) n.textContent = t; };
+  if (S.view === 'album') return;
   if (S.view === 'bolsa') {
     if (!S.selCo) {
       el.querySelectorAll('tr[data-row]').forEach(tr => {
@@ -272,6 +289,14 @@ function updateLive(me) {
   const i = S.sel; set('value', fmt(value(i))); set('inc', fmt2(income(i)) + '/s'); set('idx', S.idx[S.map.city[i]].toFixed(2));
 }
 
+function renderAlbum(el, me) {
+  const have = new Set(me.album || []), done = new Set(me.regions || []), r = me.routes || 0;
+  const regs = [...new Set(S.provinces.map(p => p.region))];
+  el.innerHTML = `<div class="detail-title">🗺️ Álbum de provincias</div>
+    <div class="detail-sub">Tené al menos 1 parcela en todas las provincias de una región y toda tu renta de esa región sube un 5%.<br>Rutas comerciales: construcciones en ${r} ciudad${r === 1 ? '' : 'es'} → ${r >= 3 ? '+30%' : r === 2 ? '+15%' : 'sin bono (hacen falta 2)'}.</div>
+    ${regs.map(g => { const ps = S.provinces.map((p, n) => [p, n]).filter(([p]) => p.region === g), got = ps.filter(([, n]) => have.has(n)).length;
+      return `<div class="label-sm">${esc(REGION[g])} · ${got}/${ps.length}${done.has(g) ? ' · ✅ +5% renta' : ''}</div><div class="trait">${ps.map(([p, n]) => `${have.has(n) ? '✅' : '▫️'} ${esc(p.name)}`).join(' · ')}</div>`; }).join('')}`;
+}
 function renderCity(el, me) {
   const k = S.selCity, ct = S.cities[k], p = S.cfg.shareBase * S.idx[k], have = me.shares[k] || 0, c = change(k);
   el.innerHTML = `
@@ -444,6 +469,7 @@ fetch('/config').then(r => r.json()).then(cfg => {
   }
 }).catch(() => {});
 $('#logoutBtn').onclick = () => { localStorage.removeItem('barrios_token'); try { google.accounts.id.disableAutoSelect(); } catch {} location.reload(); };
+$('#albumBtn').onclick = () => { S.view = S.view === 'album' ? null : 'album'; S.selCo = null; S.sel = S.selCity = null; world.select(null); lastKey = ''; renderDetail(); };
 $('#bolsaBtn').onclick = () => (S.view === 'bolsa' ? (S.view = null, S.selCo = null, lastKey = '', renderDetail()) : openBolsa());
 $('#joinBtn').onclick = doJoin;
 $('#nameInput').addEventListener('keydown', e => e.key === 'Enter' && doJoin());
