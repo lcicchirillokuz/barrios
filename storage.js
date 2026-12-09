@@ -17,7 +17,20 @@ async function init() {
   if (pool) { try { await pool.end(); } catch {} pool = null; }
   const { Pool } = require('pg');
   const u = new URL(DB_URL); u.searchParams.delete('sslmode'); u.searchParams.delete('channel_binding');
-  pool = new Pool({ connectionString: u.toString(), ssl: { rejectUnauthorized: false }, max: 2, idleTimeoutMillis: 20000 });
+  const host = u.hostname;
+  const cfg = { connectionString: u.toString(), ssl: { rejectUnauthorized: false, servername: host }, max: 2, idleTimeoutMillis: 20000 };
+  // Algunos servidores (Render) no resuelven bien el DNS de Neon: probamos con DNS públicos.
+  try { await require('dns').promises.lookup(host); }
+  catch {
+    const r = new (require('dns').promises.Resolver)(); r.setServers(['1.1.1.1', '8.8.8.8']);
+    const ips = await r.resolve4(host);
+    console.log('DNS alternativo para la base:', ips[0]);
+    // Conectamos por IP; Neon identifica el proyecto por SNI (servername) y por la opción endpoint.
+    u.hostname = ips[0];
+    u.searchParams.set('options', 'endpoint=' + host.split('.')[0]);
+    cfg.connectionString = u.toString();
+  }
+  pool = new Pool(cfg);
   pool.on('error', e => console.error('Postgres:', e.message));
   await pool.query('CREATE TABLE IF NOT EXISTS partidas (id TEXT PRIMARY KEY, data JSONB NOT NULL, updated TIMESTAMPTZ NOT NULL DEFAULT now())');
   console.log('💾 Guardado en base de datos Postgres');
